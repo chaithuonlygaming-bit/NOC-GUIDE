@@ -1,0 +1,17 @@
+{
+  "name": "Chaithu – Fire, Environment & Pollution Board NOC Guide",
+  "short_name": "Chaithu",
+  "description": "Free public compliance agent for Fire Safety NOC, Environment Clearance, and Pollution Control Board standards and checks.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

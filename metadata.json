@@ -1,0 +1,6 @@
+{
+  "name": "Chaithu",
+  "description": "Public AI compliance agent strictly for Fire Safety, Environment Clearance, and Pollution Control Board NOC updates, data standard checks, and improvement suggestions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

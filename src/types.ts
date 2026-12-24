@@ -1,0 +1,188 @@
+export type ColorMode = 'dark' | 'light';
+
+export type InterfaceStyle = 'frosted' | 'editorial' | 'minimal';
+
+export type LayoutMode = 'dashboard' | 'spotlight' | 'split';
+
+export type FontPairId = 'modern' | 'editorial' | 'clean' | 'condensed';
+
+export type RadiusId = 'sharp' | 'soft' | 'rounded';
+
+export type BackgroundKind = 'wallpaper' | 'gradient' | 'solid' | 'custom';
+
+export type ActiveTab =
+  | 'agent'
+  | 'checker'
+  | 'portals'
+  | 'home'
+  | 'background'
+  | 'interface'
+  | 'notes';
+
+export type ClockFormat = '12h' | '24h';
+
+export type NocDomain = 'all' | 'fire' | 'environment' | 'pcb';
+
+export type LanguageCode = 'en' | 'te' | 'hi' | 'ta';
+
+export interface GroundedSource {
+  url: string;
+  title: string;
+  isOfficial?: boolean;
+}
+
+export interface OfficialPortalRef {
+  authority: string;
+  department: 'fire' | 'environment' | 'pcb';
+  scope: 'Central' | 'State';
+  url: string;
+}
+
+export interface NocChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  domain: NocDomain;
+  sources?: GroundedSource[];
+  officialPortals?: OfficialPortalRef[];
+  timestamp: string;
+  isError?: boolean;
+  outOfScope?: boolean;
+  mode?: 'quick' | 'web';
+  cached?: boolean;
+}
+
+export interface NocUpdatesState {
+  briefing: string;
+  sources: GroundedSource[];
+  officialPortals?: OfficialPortalRef[];
+  domain: NocDomain;
+  fetchedAt: string;
+}
+
+export interface ComplianceCheckItem {
+  parameter: string;
+  submittedValue: string;
+  governmentStandard: string;
+  status: 'Compliant' | 'Gap' | 'Missing' | 'Review';
+  reference: string;
+}
+
+export interface ComplianceFlawItem {
+  issue: string;
+  severity: 'High' | 'Medium' | 'Low';
+  impact: string;
+}
+
+export interface ComplianceSuggestionItem {
+  field: string;
+  currentValue: string;
+  suggestedModification: string;
+  rationale: string;
+}
+
+export interface ComplianceReport {
+  scopeStatus: 'IN_SCOPE' | 'OUT_OF_SCOPE';
+  domain: 'fire' | 'environment' | 'pcb' | 'mixed' | 'out_of_scope';
+  readinessLevel: 'Ready for Filing' | 'Needs Revisions' | 'Major Gaps Found' | 'Out of Scope';
+  summary: string;
+  checks: ComplianceCheckItem[];
+  flawsAndChanges: ComplianceFlawItem[];
+  suggestions: ComplianceSuggestionItem[];
+  checklist: string[];
+  disclaimer: string;
+}
+
+export interface SavedReportEntry {
+  id: string;
+  projectName: string;
+  projectType: string;
+  jurisdiction: string;
+  domain: NocDomain;
+  savedAt: string;
+  report: ComplianceReport;
+  appliedFixes: number[];
+}
+
+export interface WallpaperOption {
+  id: string;
+  name: string;
+  mood: string;
+  src: string;
+  recommendedMode: ColorMode;
+  fallbackGradient: string;
+}
+
+export interface GradientOption {
+  id: string;
+  name: string;
+  mood: string;
+  css: string;
+  recommendedMode: ColorMode;
+}
+
+export interface SolidOption {
+  id: string;
+  name: string;
+  hex: string;
+  recommendedMode: ColorMode;
+}
+
+export interface AccentOption {
+  id: string;
+  name: string;
+  hex: string;
+  hoverHex: string;
+  fgHex: string;
+}
+
+export interface FontPairOption {
+  id: FontPairId;
+  name: string;
+  description: string;
+  display: string;
+  body: string;
+  sample: string;
+}
+
+export interface ThemeConfig {
+  displayName: string;
+  subtitle: string;
+  colorMode: ColorMode;
+  interfaceStyle: InterfaceStyle;
+  layoutMode: LayoutMode;
+  fontPair: FontPairId;
+  radius: RadiusId;
+  accentId: string;
+  backgroundKind: BackgroundKind;
+  backgroundId: string;
+  customImageDataUrl: string | null;
+  customImageUrl: string;
+  overlayDim: number; // 0 to 85
+  blur: number; // 0 to 24 px
+  saturation: number; // 50 to 160 %
+  grain: boolean;
+  clockFormat: ClockFormat;
+  showSeconds: boolean;
+}
+
+export interface QuickLink {
+  id: string;
+  label: string;
+  url: string;
+  category: string;
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+  createdAt: string;
+}
+
+export interface SavedPreset {
+  id: string;
+  name: string;
+  savedAt: string;
+  config: ThemeConfig;
+}

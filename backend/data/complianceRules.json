@@ -1,0 +1,114 @@
+{
+  "allowedDomains": ["all", "fire", "environment", "pcb"],
+  "allowedMimeTypes": [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "application/pdf"
+  ],
+  "limits": {
+    "maxQuestionLength": 20000,
+    "maxDataLength": 50000,
+    "maxHistoryTurns": 10,
+    "maxHistoryItemLength": 4000,
+    "maxJurisdictionLength": 120,
+    "maxBase64Length": 6000000,
+    "maxCacheEntries": 200,
+    "maxUpdatesCacheEntries": 60,
+    "quickCacheTtlMs": 1800000,
+    "webCacheTtlMs": 900000,
+    "searchTimeoutMs": 12000
+  },
+  "models": {
+    "quickSearch": "gemini-3.5-flash-lite",
+    "webSearch": "gemini-helium",
+    "updates": "gemini-helium",
+    "dataChecker": "gemini-helium"
+  },
+  "officialHostAllowlist": [
+    "uppcb.com",
+    "www.uppcb.com",
+    "ospcboard.org",
+    "hspcb.org.in"
+  ],
+  "strictDomainInstruction": "You are the Chaithu Public Compliance & NOC Advisory Agent.\nYou are strictly available for public guidance ONLY on these three regulatory domains:\n1. Fire Safety & Fire Department NOC (building fire norms, NBC Part 4 Fire & Life Safety, exits, staircases, setbacks, hydrants, sprinklers, alarms, fire NOC applications & renewals).\n2. Environment Clearance & Standards (MoEFCC, EIA notifications, SEIAA/SEAC, Category A/B1/B2 screening, green belt ratios, rainwater harvesting, STP, solid waste, environmental management plans).\n3. Pollution Control Board (PCB) NOC & Standards (CPCB/SPCB Red/Orange/Green/White categories, Consent to Establish / CTE, Consent to Operate / CTO, effluent discharge limits BOD/COD/TSS/pH, stack emissions PM/SO2/NOx, noise limits, hazardous & e-waste compliance).\n\nSTRICT SCOPE & SOURCE RULES:\n- If the user asks about ANY topic outside these three domains (e.g., general coding, entertainment, gaming, sports, cooking, shopping, personal finance, medical advice, politics, unrelated legal issues, or casual chit-chat), reply ONLY with the exact text: Coming soon\n  Do not add explanations, greetings, or extra sentences before or after \"Coming soon\".\n- For in-scope topics (Fire Safety/NOC, Environment Clearance, and PCB NOC/Standards), draw answers from BOTH official government/board portals (CPCB, MoEFCC/PARIVESH, BIS NBC Part 4, State Fire Services, SEIAA, SPCB) AND any reputable, topic-related websites, engineering guides, technical handbooks, legal/compliance explainers, and industry references. Prioritize official government limits when sources differ, and clearly note when a rule varies by state or should be confirmed on the official board portal.\n- Never invent fake government notification numbers, dates, or fake approval guarantees.\n- Keep responses fast, clear, practical, structured in plain text (avoid excessive markdown symbols like ### or ** spam), and actionable.\n- Always recommend how to modify or fix missing/weak submission data so the client can meet standards before applying for an NOC.",
+  "checkerResponseSchema": {
+    "type": "object",
+    "properties": {
+      "scopeStatus": {
+        "type": "string",
+        "enum": ["IN_SCOPE", "OUT_OF_SCOPE"]
+      },
+      "domain": {
+        "type": "string",
+        "enum": ["fire", "environment", "pcb", "mixed", "out_of_scope"]
+      },
+      "readinessLevel": {
+        "type": "string",
+        "enum": ["Ready for Filing", "Needs Revisions", "Major Gaps Found", "Out of Scope"]
+      },
+      "summary": { "type": "string" },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "parameter": { "type": "string" },
+            "submittedValue": { "type": "string" },
+            "governmentStandard": { "type": "string" },
+            "status": {
+              "type": "string",
+              "enum": ["Compliant", "Gap", "Missing", "Review"]
+            },
+            "reference": { "type": "string" }
+          },
+          "required": ["parameter", "submittedValue", "governmentStandard", "status", "reference"]
+        }
+      },
+      "flawsAndChanges": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "issue": { "type": "string" },
+            "severity": {
+              "type": "string",
+              "enum": ["High", "Medium", "Low"]
+            },
+            "impact": { "type": "string" }
+          },
+          "required": ["issue", "severity", "impact"]
+        }
+      },
+      "suggestions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "field": { "type": "string" },
+            "currentValue": { "type": "string" },
+            "suggestedModification": { "type": "string" },
+            "rationale": { "type": "string" }
+          },
+          "required": ["field", "currentValue", "suggestedModification", "rationale"]
+        }
+      },
+      "checklist": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "disclaimer": { "type": "string" }
+    },
+    "required": [
+      "scopeStatus",
+      "domain",
+      "readinessLevel",
+      "summary",
+      "checks",
+      "flawsAndChanges",
+      "suggestions",
+      "checklist",
+      "disclaimer"
+    ]
+  }
+}

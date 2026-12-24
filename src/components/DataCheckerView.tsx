@@ -1,0 +1,919 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Copy,
+  Download,
+  FileText,
+  HelpCircle,
+  History,
+  Loader2,
+  Paperclip,
+  Printer,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { INDIA_STATES, LANGUAGE_OPTIONS } from '../data/states';
+import {
+  ComplianceReport,
+  LanguageCode,
+  NocDomain,
+  OfficialPortalRef,
+  SavedReportEntry,
+  ThemeConfig,
+} from '../types';
+import { getSurfaceClasses, safeFetchJson } from '../utils/storage';
+
+interface DataCheckerViewProps {
+  config: ThemeConfig;
+  initialDomain?: NocDomain;
+  selectedState: string;
+  onStateChange: (state: string) => void;
+  language: LanguageCode;
+  onLanguageChange: (lang: LanguageCode) => void;
+  savedReports: SavedReportEntry[];
+  onSaveReport: (entry: SavedReportEntry) => void;
+  onDeleteReport: (id: string) => void;
+  onClearReports: () => void;
+  onUpdateAppliedFixes: (id: string, appliedFixes: number[]) => void;
+}
+
+const SAMPLE_DATA: Record<
+  'fire' | 'environment' | 'pcb',
+  { name: string; type: string; data: string }
+> = {
+  fire: {
+    name: 'Sunrise Commercial Arcade',
+    type: 'Commercial Office Building (18m height)',
+    data: `Building Height: 18 meters (G+4 floors)
+Plot Area: 1,200 sq.m
+Floor Area per floor: 650 sq.m
+Setbacks: Front 5m, Sides 3.2m, Rear 3.5m
+Staircases: 1 staircase of 1.25m width
+Underground Fire Water Tank: 25,000 Liters
+Overhead Terrace Tank: 5,000 Liters
+Fire Equipment Provided: Portable CO2 extinguishers on each floor, manual call points. No automatic sprinkler system listed.
+Fire Pump: 1 electric pump (1,620 LPM), no standby diesel pump mentioned.`,
+  },
+  environment: {
+    name: 'Greenview Residential Enclave',
+    type: 'Residential Township Project',
+    data: `Total Built-Up Area: 24,500 sq.m
+Plot Area: 12,000 sq.m
+Green Belt / Landscape Area: 1,200 sq.m (10% of plot area)
+Water Demand: 180 KLD (Source: Municipal + 2 borewells)
+Wastewater Generation: 145 KLD
+STP Capacity Proposed: 100 KLD
+Rainwater Harvesting: 1 recharge pit planned
+Solid Waste: Mixed municipal collection, no organic waste converter mentioned.`,
+  },
+  pcb: {
+    name: 'Deccan Metal Finishing Unit',
+    type: 'Small Electroplating & Powder Coating Workshop (Red/Orange check)',
+    data: `Activity: Metal electroplating and powder coating
+Production Capacity: 12 tons/month
+Process Wastewater Effluent: 8 KLD
+Effluent Analysis (raw): pH 4.2, BOD 65 mg/L, COD 420 mg/L, TSS 180 mg/L, Oil & Grease 14 mg/L
+ETP Capacity: 6 KLD, no ZLD plan specified
+Fuel / Boiler: Diesel generator 125 KVA, stack height 2m above roof
+Hazardous Waste: Plating sludge stored in open drums outside shed
+Acoustic Enclosure for DG Set: Not installed.`,
+  },
+};
+
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+
+export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
+  config,
+  initialDomain = 'all',
+  selectedState,
+  onStateChange,
+  language,
+  onLanguageChange,
+  savedReports,
+  onSaveReport,
+  onDeleteReport,
+  onClearReports,
+  onUpdateAppliedFixes,
+}) => {
+  const [domain, setDomain] = useState<NocDomain>(initialDomain);
+  const [projectName, setProjectName] = useState('');
+  const [projectType, setProjectType] = useState('');
+  const [submittedData, setSubmittedData] = useState('');
+  const [attachment, setAttachment] = useState<{
+    fileName: string;
+    mimeType: string;
+    dataBase64: string;
+  } | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [activeReportId, setActiveReportId] = useState<string | null>(null);
+  const [report, setReport] = useState<ComplianceReport | null>(null);
+  const [reportPortals, setReportPortals] = useState<OfficialPortalRef[]>([]);
+  const [appliedFixes, setAppliedFixes] = useState<number[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const surface = getSurfaceClasses(config);
+
+  useEffect(() => {
+    setDomain(initialDomain);
+  }, [initialDomain]);
+
+  const loadSample = (key: 'fire' | 'environment' | 'pcb') => {
+    const sample = SAMPLE_DATA[key];
+    setDomain(key);
+    setProjectName(sample.name);
+    setProjectType(sample.type);
+    setSubmittedData(sample.data);
+    setError(null);
+    setReport(null);
+    setActiveReportId(null);
+    setAppliedFixes([]);
+  };
+
+  const handleOpenSavedReport = (entry: SavedReportEntry) => {
+    setActiveReportId(entry.id);
+    setReport(entry.report);
+    setProjectName(entry.projectName);
+    setProjectType(entry.projectType);
+    setDomain(entry.domain);
+    onStateChange(entry.jurisdiction);
+    setAppliedFixes(entry.appliedFixes || []);
+    setShowHistory(false);
+    setError(null);
+  };
+
+  const toggleFix = (index: number) => {
+    const next = appliedFixes.includes(index)
+      ? appliedFixes.filter((i) => i !== index)
+      : [...appliedFixes, index];
+    setAppliedFixes(next);
+    if (activeReportId) {
+      onUpdateAppliedFixes(activeReportId, next);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFileError(null);
+    if (!ALLOWED_TYPES.includes(file.type)) {
+      setFileError('Supported files: JPG, PNG, WebP images or PDF documents.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      setFileError('Please choose a file smaller than 4 MB.');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      setAttachment({
+        fileName: file.name,
+        mimeType: file.type,
+        dataBase64: base64,
+      });
+    };
+    reader.onerror = () => setFileError('Could not read the selected file.');
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const runCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!submittedData.trim() && !attachment) {
+      setError('Enter your project/client data or attach a document to analyze.');
+      return;
+    }
+
+    setError(null);
+    setLoading(true);
+    try {
+      const payload = await safeFetchJson<{
+        report?: Partial<ComplianceReport>;
+        officialPortals?: OfficialPortalRef[];
+      }>('/api/noc/check', {
+        domain,
+        jurisdiction: selectedState,
+        language,
+        projectName,
+        projectType,
+        submittedData,
+        attachment: attachment || undefined,
+      });
+
+      const raw = payload.report ?? {};
+      const nextReport: ComplianceReport = {
+        scopeStatus: raw.scopeStatus === 'OUT_OF_SCOPE' ? 'OUT_OF_SCOPE' : 'IN_SCOPE',
+        domain: raw.domain || 'mixed',
+        readinessLevel: raw.readinessLevel || 'Needs Revisions',
+        summary: typeof raw.summary === 'string' ? raw.summary : 'Compliance review completed.',
+        checks: Array.isArray(raw.checks) ? raw.checks : [],
+        flawsAndChanges: Array.isArray(raw.flawsAndChanges) ? raw.flawsAndChanges : [],
+        suggestions: Array.isArray(raw.suggestions) ? raw.suggestions : [],
+        checklist: Array.isArray(raw.checklist) ? raw.checklist : [],
+        disclaimer:
+          typeof raw.disclaimer === 'string'
+            ? raw.disclaimer
+            : 'Always verify final thresholds and approval requirements with your official authority portal.',
+      };
+      setReport(nextReport);
+      setReportPortals(Array.isArray(payload.officialPortals) ? payload.officialPortals : []);
+      setAppliedFixes([]);
+
+      if (nextReport.scopeStatus === 'IN_SCOPE') {
+        const entry: SavedReportEntry = {
+          id: `rep-${Date.now()}`,
+          projectName: projectName.trim() || `${nextReport.domain.toUpperCase()} Compliance Review`,
+          projectType: projectType.trim(),
+          jurisdiction: selectedState,
+          domain,
+          savedAt: new Date().toLocaleDateString([], {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          report: nextReport,
+          appliedFixes: [],
+        };
+        setActiveReportId(entry.id);
+        onSaveReport(entry);
+      } else {
+        setActiveReportId(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to run compliance check.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const formatReportText = (r: ComplianceReport): string => {
+    const lines: string[] = [
+      `NOC COMPLIANCE & DATA MODIFICATION REPORT`,
+      `Project: ${projectName || 'Not specified'}`,
+      `Jurisdiction: ${selectedState}`,
+      `Domain: ${r.domain.toUpperCase()}`,
+      `Readiness: ${r.readinessLevel}`,
+      '',
+      `SUMMARY`,
+      r.summary,
+      '',
+      `PARAMETER CHECKS AGAINST GOVERNMENT STANDARDS`,
+      ...r.checks.map(
+        (c) =>
+          `- [${c.status}] ${c.parameter}: Submitted "${c.submittedValue}" | Standard: ${c.governmentStandard} (${c.reference})`
+      ),
+      '',
+      `FLAWS & STANDARD CHANGES TO ADDRESS`,
+      ...r.flawsAndChanges.map((f) => `- [${f.severity}] ${f.issue} — ${f.impact}`),
+      '',
+      `SUGGESTED DATA MODIFICATIONS`,
+      ...r.suggestions.map((s, idx) => {
+        const mark = appliedFixes.includes(idx) ? '[x]' : '[ ]';
+        return `- ${mark} ${s.field}: "${s.currentValue}" -> "${s.suggestedModification}" (${s.rationale})`;
+      }),
+      '',
+      `PRE-FILING CHECKLIST`,
+      ...r.checklist.map((item) => `- [ ] ${item}`),
+      '',
+      `Note: ${r.disclaimer}`,
+    ];
+    return lines.join('\n');
+  };
+
+  const handleCopy = async () => {
+    if (!report) return;
+    try {
+      await navigator.clipboard.writeText(formatReportText(report));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors silently
+    }
+  };
+
+  const handleDownload = () => {
+    if (!report) return;
+    const blob = new Blob([formatReportText(report)], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `noc-check-${(projectName || 'report').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintPdf = () => {
+    window.print();
+  };
+
+  const statusTone = (status: string) => {
+    switch (status) {
+      case 'Compliant':
+        return { text: 'text-emerald-500', icon: <CheckCircle2 className="h-3.5 w-3.5" /> };
+      case 'Gap':
+        return { text: 'text-rose-500', icon: <AlertTriangle className="h-3.5 w-3.5" /> };
+      case 'Missing':
+        return { text: 'text-amber-500', icon: <HelpCircle className="h-3.5 w-3.5" /> };
+      default:
+        return { text: 'text-sky-500', icon: <HelpCircle className="h-3.5 w-3.5" /> };
+    }
+  };
+
+  const readinessTone = (level: ComplianceReport['readinessLevel']) => {
+    if (level === 'Ready for Filing') return 'text-emerald-500';
+    if (level === 'Needs Revisions') return 'text-amber-500';
+    if (level === 'Major Gaps Found') return 'text-rose-500';
+    return surface.textSecondary;
+  };
+
+  return (
+    <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
+      {/* Header */}
+      <section className="no-print flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1.5 max-w-2xl">
+          <p className={`text-xs font-medium ${surface.textSecondary}`}>
+            Standards Comparison · Saved Report History · Printable PDF Export
+          </p>
+          <h1
+            className={`font-display text-3xl sm:text-4xl font-semibold tracking-tight ${surface.textPrimary}`}
+          >
+            NOC Data Checker
+          </h1>
+          <p className={`text-sm ${surface.textSecondary}`}>
+            Compare client data or an attached PDF/photo against government standards, check off
+            each revision, and save or print a formatted report.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium app-radius-sm whitespace-nowrap ${
+              showHistory ? 'accent-bg' : `${surface.panelMuted} ${surface.textPrimary}`
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>Saved ({savedReports.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => loadSample('fire')}
+            className={`px-3 py-1.5 text-xs font-medium app-radius-sm whitespace-nowrap ${surface.panelMuted} ${surface.textPrimary}`}
+          >
+            Fire Example
+          </button>
+          <button
+            type="button"
+            onClick={() => loadSample('environment')}
+            className={`px-3 py-1.5 text-xs font-medium app-radius-sm whitespace-nowrap ${surface.panelMuted} ${surface.textPrimary}`}
+          >
+            Environment Example
+          </button>
+          <button
+            type="button"
+            onClick={() => loadSample('pcb')}
+            className={`px-3 py-1.5 text-xs font-medium app-radius-sm whitespace-nowrap ${surface.panelMuted} ${surface.textPrimary}`}
+          >
+            PCB Example
+          </button>
+        </div>
+      </section>
+
+      {/* Saved Reports History Drawer */}
+      {showHistory && (
+        <section className={`no-print p-5 app-radius space-y-4 ${surface.panel}`}>
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                Saved Compliance Reports
+              </h2>
+              <p className={`text-xs ${surface.textMuted}`}>
+                Stored locally in this browser so you can reopen or compare past checks anytime.
+              </p>
+            </div>
+            {savedReports.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearReports();
+                  setActiveReportId(null);
+                }}
+                className={`text-xs transition-colors ${surface.textMuted} hover:text-rose-500`}
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+
+          {savedReports.length === 0 ? (
+            <p className={`text-sm py-4 ${surface.textMuted}`}>
+              No saved reports yet. Complete a check below to save it automatically.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {savedReports.map((entry) => {
+                const isSelected = activeReportId === entry.id;
+                const totalFixes = entry.report.suggestions.length;
+                const doneFixes = (entry.appliedFixes || []).length;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex items-start justify-between gap-2 p-4 app-radius-sm border transition-colors ${
+                      isSelected ? 'accent-border ring-1 ' + surface.panelMuted : surface.panelMuted
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSavedReport(entry)}
+                      className="flex-1 text-left min-w-0 space-y-1"
+                    >
+                      <div className={`text-sm font-semibold truncate ${surface.textPrimary}`}>
+                        {entry.projectName}
+                      </div>
+                      <div className={`text-xs ${surface.textMuted} truncate`}>
+                        {entry.jurisdiction} · {entry.report.domain.toUpperCase()}
+                      </div>
+                      <div className="text-[11px] tabular-nums flex items-center gap-2">
+                        <span className={readinessTone(entry.report.readinessLevel)}>
+                          {entry.report.readinessLevel}
+                        </span>
+                        <span className={surface.textMuted}>
+                          · {doneFixes}/{totalFixes} fixes
+                        </span>
+                      </div>
+                      <div className={`text-[11px] ${surface.textMuted}`}>{entry.savedAt}</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteReport(entry.id);
+                        if (activeReportId === entry.id) setActiveReportId(null);
+                      }}
+                      aria-label={`Delete report ${entry.projectName}`}
+                      className={`p-1 transition-colors ${surface.textMuted} hover:text-rose-500`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Submission Form */}
+      <form onSubmit={runCheck} className={`no-print p-6 app-radius space-y-5 ${surface.panel}`}>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <label className="space-y-1.5">
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>NOC Category</span>
+            <select
+              value={domain}
+              onChange={(e) => setDomain(e.target.value as NocDomain)}
+              className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
+            >
+              <option value="all" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                Auto-detect (Fire / Env / PCB)
+              </option>
+              <option value="fire" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                Fire Safety &amp; Fire NOC
+              </option>
+              <option value="environment" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                Environment Clearance
+              </option>
+              <option value="pcb" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                Pollution Control Board (PCB)
+              </option>
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>State / Baseline</span>
+            <select
+              value={selectedState}
+              onChange={(e) => onStateChange(e.target.value)}
+              className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
+            >
+              {INDIA_STATES.map((st) => (
+                <option
+                  key={st}
+                  value={st}
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  {st}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>Report Language</span>
+            <select
+              value={language}
+              onChange={(e) => onLanguageChange(e.target.value as LanguageCode)}
+              className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
+            >
+              {LANGUAGE_OPTIONS.map((opt) => (
+                <option
+                  key={opt.code}
+                  value={opt.code}
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>
+              Project / Client Name
+            </span>
+            <input
+              type="text"
+              maxLength={120}
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="Optional name"
+              className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
+            />
+          </label>
+        </div>
+
+        <label className="block space-y-1.5">
+          <span className={`text-xs font-medium ${surface.textSecondary}`}>
+            Building / Facility Type
+          </span>
+          <input
+            type="text"
+            maxLength={120}
+            value={projectType}
+            onChange={(e) => setProjectType(e.target.value)}
+            placeholder="e.g. G+5 Commercial Building, Textile Dyeing Unit, Residential Township"
+            className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
+          />
+        </label>
+
+        <label className="block space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>
+              Submitted Client Data / Measurements
+            </span>
+            <span className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+              {submittedData.length} / 50,000
+            </span>
+          </div>
+          <textarea
+            value={submittedData}
+            onChange={(e) => setSubmittedData(e.target.value)}
+            rows={7}
+            maxLength={50000}
+            placeholder="Paste building dimensions, setbacks, staircase widths, water tank capacity, effluent BOD/COD/pH values, green belt area, STP/ETP specs, stack height, or NOC application notes..."
+            className={`w-full resize-y p-4 text-sm leading-relaxed app-radius-sm outline-none ${surface.input}`}
+          />
+        </label>
+
+        {/* Attachment & Submit Row */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,image/jpeg,image/png,image/webp"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 ${surface.panelMuted} ${surface.textPrimary}`}
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+              <span>Attach PDF or Photo</span>
+            </button>
+
+            {attachment && (
+              <div
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs app-radius-sm ${surface.panelMuted} ${surface.textPrimary}`}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0" />
+                <span className="max-w-[180px] truncate">{attachment.fileName}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachment(null)}
+                  aria-label="Remove attachment"
+                  className={`${surface.textMuted} hover:text-rose-500`}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {fileError && <span className="text-xs text-rose-500">{fileError}</span>}
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Checking Standards...</span>
+              </>
+            ) : (
+              <>
+                <ClipboardCheck className="h-4 w-4" />
+                <span>Check Data &amp; Suggest Fixes</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {error && <p className="text-xs text-rose-500">{error}</p>}
+      </form>
+
+      {/* Results View (formatted cleanly for both screen & Print/PDF) */}
+      {report && (
+        <div className="print-report space-y-6">
+          {/* Summary Banner */}
+          <section className={`p-6 app-radius space-y-3 ${surface.panel}`}>
+            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className={`text-xs ${surface.textMuted}`}>
+                  {projectName || 'Client Submission'} · {selectedState} · Domain:{' '}
+                  {report.domain.toUpperCase()} · Readiness:{' '}
+                  <span className={`font-semibold ${readinessTone(report.readinessLevel)}`}>
+                    {report.readinessLevel}
+                  </span>
+                </div>
+                <h2 className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
+                  Compliance Review Summary
+                </h2>
+              </div>
+
+              <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium app-radius-sm ${surface.panelMuted} ${surface.textPrimary}`}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium app-radius-sm ${surface.panelMuted} ${surface.textPrimary}`}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Text File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintPdf}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium app-radius-sm accent-bg"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Print / Save PDF</span>
+                </button>
+              </div>
+            </div>
+            <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>{report.summary}</p>
+          </section>
+
+          {report.scopeStatus === 'IN_SCOPE' && (
+            <>
+              {/* Standards Comparison Table */}
+              {report.checks.length > 0 && (
+                <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                    Government Standard Comparison
+                  </h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className={`border-b text-xs ${surface.border} ${surface.textMuted}`}>
+                          <th className="py-2.5 pr-4 font-medium">Parameter</th>
+                          <th className="py-2.5 pr-4 font-medium">Submitted Data</th>
+                          <th className="py-2.5 pr-4 font-medium">Government Standard</th>
+                          <th className="py-2.5 pr-4 font-medium">Status</th>
+                          <th className="py-2.5 font-medium">Reference</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                        {report.checks.map((item, idx) => {
+                          const tone = statusTone(item.status);
+                          return (
+                            <tr key={`${item.parameter}-${idx}`} className="align-top">
+                              <td className={`py-3 pr-4 font-medium ${surface.textPrimary}`}>
+                                {item.parameter}
+                              </td>
+                              <td className={`py-3 pr-4 tabular-nums ${surface.textSecondary}`}>
+                                {item.submittedValue}
+                              </td>
+                              <td className={`py-3 pr-4 tabular-nums ${surface.textSecondary}`}>
+                                {item.governmentStandard}
+                              </td>
+                              <td className="py-3 pr-4 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 text-xs font-medium ${tone.text}`}
+                                >
+                                  {tone.icon}
+                                  <span>{item.status}</span>
+                                </span>
+                              </td>
+                              <td className={`py-3 text-xs ${surface.textMuted}`}>
+                                {item.reference}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
+              {/* Flaws & Checkable Data Modification Sheet */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+                <section className={`lg:col-span-5 p-6 app-radius space-y-4 ${surface.panel}`}>
+                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                    Flaws &amp; Rule Changes Detected
+                  </h3>
+                  {report.flawsAndChanges.length === 0 ? (
+                    <p className={`text-sm ${surface.textMuted}`}>
+                      No major flaws flagged from the submitted details.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {report.flawsAndChanges.map((flaw, idx) => (
+                        <div key={idx} className={`p-4 app-radius-sm space-y-1 ${surface.panelMuted}`}>
+                          <div
+                            className={`text-xs font-semibold ${
+                              flaw.severity === 'High'
+                                ? 'text-rose-500'
+                                : flaw.severity === 'Medium'
+                                  ? 'text-amber-500'
+                                  : surface.textMuted
+                            }`}
+                          >
+                            {flaw.severity} Priority
+                          </div>
+                          <div className={`text-sm font-medium ${surface.textPrimary}`}>
+                            {flaw.issue}
+                          </div>
+                          <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
+                            {flaw.impact}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                <section className={`lg:col-span-7 p-6 app-radius space-y-4 ${surface.panel}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                      Revision Checklist &amp; Suggested Fixes
+                    </h3>
+                    {report.suggestions.length > 0 && (
+                      <span className={`text-xs tabular-nums ${surface.textMuted}`}>
+                        {appliedFixes.length} / {report.suggestions.length} done
+                      </span>
+                    )}
+                  </div>
+
+                  {report.suggestions.length === 0 ? (
+                    <p className={`text-sm ${surface.textMuted}`}>
+                      No revisions suggested based on the provided values.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {report.suggestions.map((sug, idx) => {
+                        const checked = appliedFixes.includes(idx);
+                        return (
+                          <div
+                            key={idx}
+                            className={`p-4 app-radius-sm space-y-2 transition-opacity ${surface.panelMuted} ${
+                              checked ? 'opacity-75' : ''
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              <button
+                                type="button"
+                                onClick={() => toggleFix(idx)}
+                                aria-label={checked ? 'Unmark revision complete' : 'Mark revision complete'}
+                                className={`no-print mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+                                  checked ? 'accent-bg border-transparent' : surface.border
+                                }`}
+                              >
+                                {checked && <Check className="h-3 w-3" />}
+                              </button>
+                              <div className="flex-1 space-y-2 min-w-0">
+                                <div
+                                  className={`text-sm font-semibold ${
+                                    checked
+                                      ? `line-through ${surface.textMuted}`
+                                      : surface.textPrimary
+                                  }`}
+                                >
+                                  {sug.field}
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                                  <div>
+                                    <span className={`block mb-0.5 ${surface.textMuted}`}>
+                                      Current
+                                    </span>
+                                    <span className={`tabular-nums ${surface.textSecondary}`}>
+                                      {sug.currentValue}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="block mb-0.5 accent-text font-medium">
+                                      Recommended Change
+                                    </span>
+                                    <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                      {sug.suggestedModification}
+                                    </span>
+                                  </div>
+                                </div>
+                                <p
+                                  className={`text-xs leading-relaxed pt-1 border-t ${surface.border} ${surface.textMuted}`}
+                                >
+                                  {sug.rationale}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
+
+              {/* Pre-Filing Checklist */}
+              {report.checklist.length > 0 && (
+                <section className={`p-6 app-radius space-y-3 ${surface.panel}`}>
+                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                    Pre-Filing Document &amp; Action Checklist
+                  </h3>
+                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
+                    {report.checklist.map((item, idx) => (
+                      <li
+                        key={idx}
+                        className={`flex items-start gap-2.5 p-3 app-radius-sm ${surface.panelMuted} ${surface.textSecondary}`}
+                      >
+                        <CheckCircle2 className="h-4 w-4 accent-text shrink-0 mt-0.5" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          )}
+
+          {reportPortals.length > 0 && (
+            <section className={`p-5 app-radius space-y-2.5 ${surface.panel}`}>
+              <h3 className={`text-xs font-semibold ${surface.textPrimary}`}>
+                Official Central &amp; State Board Portals Referenced
+              </h3>
+              <div className="flex flex-wrap gap-x-5 gap-y-2">
+                {reportPortals.map((portal) => (
+                  <a
+                    key={`${portal.authority}-${portal.url}`}
+                    href={portal.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`text-xs underline-offset-2 hover:underline ${surface.textSecondary}`}
+                  >
+                    {portal.scope} · {portal.authority} ({portal.url.replace(/^https?:\/\//, '')})
+                  </a>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <p className={`text-xs ${surface.textMuted}`}>{report.disclaimer}</p>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -589,6 +589,7 @@ function domainLabel(domain: string): string {
 async function createServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
 
   // Basic security headers compatible with AI Studio iframe preview
@@ -1211,15 +1212,19 @@ async function createServer() {
         .filter(Boolean)
         .join('\n');
 
-      const interaction = await callWithRetry(() =>
-        ai.interactions.create({
-          model: 'gemini-helium',
-          input: prompt,
-          system_instruction: STRICT_DOMAIN_INSTRUCTION,
-          generation_config: { thinking_level: 'low' },
-          tools: [{ type: 'google_search' }],
-          store: false,
-        })
+      const interaction = await withTimeout(
+        callWithRetry(() =>
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: prompt,
+            system_instruction: STRICT_DOMAIN_INSTRUCTION,
+            generation_config: { thinking_level: 'low' },
+            tools: [{ type: 'google_search' }],
+            store: false,
+          })
+        ),
+        18000,
+        'UPDATES_TIMEOUT'
       );
 
       const briefing =
@@ -1248,6 +1253,12 @@ async function createServer() {
       }
     } catch (err) {
       if (!res.headersSent) {
+        if (err instanceof Error && err.message === 'UPDATES_TIMEOUT') {
+          res.status(504).json({
+            error: 'Live regulatory updates took too long to respond. Please try refreshing again shortly.',
+          });
+          return;
+        }
         const { status, message } = formatGeminiError(err);
         res.status(status).json({ error: message });
       }
@@ -1356,19 +1367,23 @@ async function createServer() {
           ]
         : textPrompt;
 
-      const interaction = await callWithRetry(() =>
-        ai.interactions.create({
-          model: 'gemini-helium',
-          input: inputContent,
-          system_instruction: STRICT_DOMAIN_INSTRUCTION,
-          generation_config: { thinking_level: 'low' },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: CHECKER_RESPONSE_SCHEMA,
-          },
-          store: false,
-        })
+      const interaction = await withTimeout(
+        callWithRetry(() =>
+          ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: inputContent,
+            system_instruction: STRICT_DOMAIN_INSTRUCTION,
+            generation_config: { thinking_level: 'minimal' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: CHECKER_RESPONSE_SCHEMA,
+            },
+            store: false,
+          })
+        ),
+        20000,
+        'CHECKER_TIMEOUT'
       );
 
       const rawText = extractAllModelText(interaction);
@@ -1380,6 +1395,12 @@ async function createServer() {
       }
     } catch (err) {
       if (!res.headersSent) {
+        if (err instanceof Error && err.message === 'CHECKER_TIMEOUT') {
+          res.status(504).json({
+            error: 'The compliance check took too long to respond. Please submit again.',
+          });
+          return;
+        }
         if (
           err instanceof SyntaxError ||
           (err instanceof Error && err.message === 'EMPTY_JSON_RESPONSE')

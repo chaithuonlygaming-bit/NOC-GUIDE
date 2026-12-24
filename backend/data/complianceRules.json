@@ -17,13 +17,15 @@
     "maxUpdatesCacheEntries": 60,
     "quickCacheTtlMs": 1800000,
     "webCacheTtlMs": 900000,
-    "searchTimeoutMs": 12000
+    "searchTimeoutMs": 12000,
+    "updatesTimeoutMs": 18000,
+    "checkerTimeoutMs": 20000
   },
   "models": {
     "quickSearch": "gemini-3.5-flash-lite",
     "webSearch": "gemini-helium",
     "updates": "gemini-helium",
-    "dataChecker": "gemini-helium"
+    "dataChecker": "gemini-3.5-flash-lite"
   },
   "officialHostAllowlist": [
     "uppcb.com",

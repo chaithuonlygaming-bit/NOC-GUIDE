@@ -66,6 +66,8 @@ interface ComplianceRulesDataset {
     quickCacheTtlMs: number;
     webCacheTtlMs: number;
     searchTimeoutMs: number;
+    updatesTimeoutMs: number;
+    checkerTimeoutMs: number;
   };
   models: {
     quickSearch: string;
@@ -107,6 +109,8 @@ const {
   quickCacheTtlMs: QUICK_CACHE_TTL_MS,
   webCacheTtlMs: WEB_CACHE_TTL_MS,
   searchTimeoutMs: SEARCH_TIMEOUT_MS,
+  updatesTimeoutMs: UPDATES_TIMEOUT_MS,
+  checkerTimeoutMs: CHECKER_TIMEOUT_MS,
 } = RULES_DATA.limits;
 
 function getAiClient(): GoogleGenAI {
@@ -448,6 +452,7 @@ function domainLabel(domain: string): string {
 async function createServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
 
   app.use((_req, res, next) => {
@@ -967,15 +972,19 @@ async function createServer() {
         .filter(Boolean)
         .join('\n');
 
-      const interaction = await callWithRetry(() =>
-        ai.interactions.create({
-          model: RULES_DATA.models.updates,
-          input: prompt,
-          system_instruction: RULES_DATA.strictDomainInstruction,
-          generation_config: { thinking_level: 'low' },
-          tools: [{ type: 'google_search' }],
-          store: false,
-        })
+      const interaction = await withTimeout(
+        callWithRetry(() =>
+          ai.interactions.create({
+            model: RULES_DATA.models.updates,
+            input: prompt,
+            system_instruction: RULES_DATA.strictDomainInstruction,
+            generation_config: { thinking_level: 'low' },
+            tools: [{ type: 'google_search' }],
+            store: false,
+          })
+        ),
+        UPDATES_TIMEOUT_MS,
+        'UPDATES_TIMEOUT'
       );
 
       const briefing =
@@ -996,6 +1005,12 @@ async function createServer() {
       }
     } catch (err) {
       if (!res.headersSent) {
+        if (err instanceof Error && err.message === 'UPDATES_TIMEOUT') {
+          res.status(504).json({
+            error: 'Live regulatory updates took too long to respond. Please try refreshing again shortly.',
+          });
+          return;
+        }
         const { status, message } = formatGeminiError(err);
         res.status(status).json({ error: message });
       }
@@ -1086,19 +1101,23 @@ async function createServer() {
           ]
         : textPrompt;
 
-      const interaction = await callWithRetry(() =>
-        ai.interactions.create({
-          model: RULES_DATA.models.dataChecker,
-          input: inputContent,
-          system_instruction: RULES_DATA.strictDomainInstruction,
-          generation_config: { thinking_level: 'low' },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: RULES_DATA.checkerResponseSchema,
-          },
-          store: false,
-        })
+      const interaction = await withTimeout(
+        callWithRetry(() =>
+          ai.interactions.create({
+            model: RULES_DATA.models.dataChecker,
+            input: inputContent,
+            system_instruction: RULES_DATA.strictDomainInstruction,
+            generation_config: { thinking_level: 'minimal' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: RULES_DATA.checkerResponseSchema,
+            },
+            store: false,
+          })
+        ),
+        CHECKER_TIMEOUT_MS,
+        'CHECKER_TIMEOUT'
       );
 
       const rawText = extractAllModelText(interaction);
@@ -1110,6 +1129,12 @@ async function createServer() {
       }
     } catch (err) {
       if (!res.headersSent) {
+        if (err instanceof Error && err.message === 'CHECKER_TIMEOUT') {
+          res.status(504).json({
+            error: 'The compliance check took too long to respond. Please submit again.',
+          });
+          return;
+        }
         if (
           err instanceof SyntaxError ||
           (err instanceof Error && err.message === 'EMPTY_JSON_RESPONSE')

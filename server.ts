@@ -13,13 +13,81 @@ const PORT = Number(process.env.PORT) || 3000;
 const distDir = path.resolve(__dirname, 'dist');
 const distIndexFile = path.join(distDir, 'index.html');
 
-// Global guards to prevent unhandled rejections from killing the live process
+interface OfficialPortalRef {
+  authority: string;
+  department: 'fire' | 'environment' | 'pcb';
+  scope: 'Central' | 'State';
+  url: string;
+}
+
+interface DirectoryPortalEntry {
+  id: string;
+  state: string;
+  authority: string;
+  department: 'fire' | 'environment' | 'pcb';
+  description: string;
+  url: string;
+  categoryHint: string;
+}
+
+interface LanguageDataEntry {
+  code: string;
+  label: string;
+  instruction: string;
+}
+
+interface PortalsDataset {
+  states: string[];
+  languages: LanguageDataEntry[];
+  centralPortals: OfficialPortalRef[];
+  statePortals: Record<string, OfficialPortalRef[]>;
+  portalDirectory: DirectoryPortalEntry[];
+}
+
+interface ComplianceRulesDataset {
+  allowedDomains: string[];
+  allowedMimeTypes: string[];
+  limits: {
+    maxQuestionLength: number;
+    maxDataLength: number;
+    maxHistoryTurns: number;
+    maxHistoryItemLength: number;
+    maxJurisdictionLength: number;
+    maxBase64Length: number;
+    maxCacheEntries: number;
+    maxUpdatesCacheEntries: number;
+    quickCacheTtlMs: number;
+    webCacheTtlMs: number;
+    searchTimeoutMs: number;
+    updatesTimeoutMs: number;
+    checkerTimeoutMs: number;
+  };
+  models: {
+    quickSearch: string;
+    webSearch: string;
+    updates: string;
+    dataChecker: string;
+  };
+  officialHostAllowlist: string[];
+  strictDomainInstruction: string;
+  checkerResponseSchema: Record<string, unknown>;
+}
+
+const loadJsonFile = <T>(relativePath: string): T => {
+  const fullPath = path.resolve(__dirname, relativePath);
+  return JSON.parse(fs.readFileSync(fullPath, 'utf8')) as T;
+};
+
+const PORTALS_DATA = loadJsonFile<PortalsDataset>('backend/data/officialPortals.json');
+const RULES_DATA = loadJsonFile<ComplianceRulesDataset>('backend/data/complianceRules.json');
+
+// Global guards to log unexpected errors clearly without silently hiding bind failures
 process.on('unhandledRejection', (reason) => {
-  console.error('Unhandled promise rejection:', reason);
+  console.error(`[${new Date().toISOString()}] Unhandled promise rejection:`, reason);
 });
 
 process.on('uncaughtException', (err) => {
-  console.error('Uncaught exception:', err);
+  console.error(`[${new Date().toISOString()}] Uncaught exception:`, err);
 });
 
 // Shared Gemini client initialized strictly on the server
@@ -34,32 +102,35 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-const ALLOWED_DOMAINS = new Set(['all', 'fire', 'environment', 'pcb']);
-const LANGUAGE_INSTRUCTIONS: Record<string, string> = {
-  en: 'Respond in clear plain English.',
-  te: 'Respond clearly in Telugu (తెలుగు), keeping official technical acronyms, units (sq.m, KLD, mg/L, LPM), and code references (like NBC Part 4, CTE, CTO, BOD, COD, pH) readable.',
-  hi: 'Respond clearly in Hindi (हिन्दी), keeping official technical acronyms, units (sq.m, KLD, mg/L, LPM), and code references (like NBC Part 4, CTE, CTO, BOD, COD, pH) readable.',
-  ta: 'Respond clearly in Tamil (தமிழ்), keeping official technical acronyms, units (sq.m, KLD, mg/L, LPM), and code references (like NBC Part 4, CTE, CTO, BOD, COD, pH) readable.',
-};
+const ALLOWED_DOMAINS = new Set(RULES_DATA.allowedDomains);
+const ALLOWED_MIME_TYPES = new Set(RULES_DATA.allowedMimeTypes);
+const OFFICIAL_HOST_ALLOWLIST = new Set(RULES_DATA.officialHostAllowlist);
+
+const LANGUAGE_INSTRUCTIONS: Record<string, string> = {};
+for (const lang of PORTALS_DATA.languages) {
+  LANGUAGE_INSTRUCTIONS[lang.code.toLowerCase()] = lang.instruction;
+}
 
 function getLanguageInstruction(raw: unknown): string {
   const code = typeof raw === 'string' ? raw.toLowerCase() : 'en';
-  return LANGUAGE_INSTRUCTIONS[code] ?? LANGUAGE_INSTRUCTIONS.en;
+  return LANGUAGE_INSTRUCTIONS[code] ?? LANGUAGE_INSTRUCTIONS.en ?? 'Respond in clear plain English.';
 }
 
-const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-]);
-
-const MAX_QUESTION_LENGTH = 20000;
-const MAX_DATA_LENGTH = 50000;
-const MAX_HISTORY_TURNS = 10;
-const MAX_HISTORY_ITEM_LENGTH = 4000;
-const MAX_JURISDICTION_LENGTH = 120;
-const MAX_BASE64_LENGTH = 6_000_000; // ~4.5 MB raw file
+const {
+  maxQuestionLength: MAX_QUESTION_LENGTH,
+  maxDataLength: MAX_DATA_LENGTH,
+  maxHistoryTurns: MAX_HISTORY_TURNS,
+  maxHistoryItemLength: MAX_HISTORY_ITEM_LENGTH,
+  maxJurisdictionLength: MAX_JURISDICTION_LENGTH,
+  maxBase64Length: MAX_BASE64_LENGTH,
+  maxCacheEntries: MAX_CACHE_ENTRIES,
+  maxUpdatesCacheEntries: MAX_UPDATES_CACHE_ENTRIES,
+  quickCacheTtlMs: QUICK_CACHE_TTL_MS,
+  webCacheTtlMs: WEB_CACHE_TTL_MS,
+  searchTimeoutMs: SEARCH_TIMEOUT_MS,
+  updatesTimeoutMs: UPDATES_TIMEOUT_MS,
+  checkerTimeoutMs: CHECKER_TIMEOUT_MS,
+} = RULES_DATA.limits;
 
 function extractErrorStatus(err: unknown): number {
   if (!err || typeof err !== 'object') return 0;
@@ -103,99 +174,8 @@ async function callWithRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
   throw lastError;
 }
 
-const STRICT_DOMAIN_INSTRUCTION = `You are the Chaithu Public Compliance & NOC Advisory Agent.
-You are strictly available for public guidance ONLY on these three regulatory domains:
-1. Fire Safety & Fire Department NOC (building fire norms, NBC Part 4 Fire & Life Safety, exits, staircases, setbacks, hydrants, sprinklers, alarms, fire NOC applications & renewals).
-2. Environment Clearance & Standards (MoEFCC, EIA notifications, SEIAA/SEAC, Category A/B1/B2 screening, green belt ratios, rainwater harvesting, STP, solid waste, environmental management plans).
-3. Pollution Control Board (PCB) NOC & Standards (CPCB/SPCB Red/Orange/Green/White categories, Consent to Establish / CTE, Consent to Operate / CTO, effluent discharge limits BOD/COD/TSS/pH, stack emissions PM/SO2/NOx, noise limits, hazardous & e-waste compliance).
-
-STRICT SCOPE & SOURCE RULES:
-- If the user asks about ANY topic outside these three domains (e.g., general coding, entertainment, gaming, sports, cooking, shopping, personal finance, medical advice, politics, unrelated legal issues, or casual chit-chat), reply ONLY with the exact text: Coming soon
-  Do not add explanations, greetings, or extra sentences before or after "Coming soon".
-- For in-scope topics (Fire Safety/NOC, Environment Clearance, and PCB NOC/Standards), draw answers from BOTH official government/board portals (CPCB, MoEFCC/PARIVESH, BIS NBC Part 4, State Fire Services, SEIAA, SPCB) AND any reputable, topic-related websites, engineering guides, technical handbooks, legal/compliance explainers, and industry references. Prioritize official government limits when sources differ, and clearly note when a rule varies by state or should be confirmed on the official board portal.
-- Never invent fake government notification numbers, dates, or fake approval guarantees.
-- Keep responses fast, clear, practical, structured in plain text (avoid excessive markdown symbols like ### or ** spam), and actionable.
-- Always recommend how to modify or fix missing/weak submission data so the client can meet standards before applying for an NOC.`;
-
-const CHECKER_RESPONSE_SCHEMA = {
-  type: 'object',
-  properties: {
-    scopeStatus: {
-      type: 'string',
-      enum: ['IN_SCOPE', 'OUT_OF_SCOPE'],
-    },
-    domain: {
-      type: 'string',
-      enum: ['fire', 'environment', 'pcb', 'mixed', 'out_of_scope'],
-    },
-    readinessLevel: {
-      type: 'string',
-      enum: ['Ready for Filing', 'Needs Revisions', 'Major Gaps Found', 'Out of Scope'],
-    },
-    summary: { type: 'string' },
-    checks: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          parameter: { type: 'string' },
-          submittedValue: { type: 'string' },
-          governmentStandard: { type: 'string' },
-          status: {
-            type: 'string',
-            enum: ['Compliant', 'Gap', 'Missing', 'Review'],
-          },
-          reference: { type: 'string' },
-        },
-        required: ['parameter', 'submittedValue', 'governmentStandard', 'status', 'reference'],
-      },
-    },
-    flawsAndChanges: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          issue: { type: 'string' },
-          severity: {
-            type: 'string',
-            enum: ['High', 'Medium', 'Low'],
-          },
-          impact: { type: 'string' },
-        },
-        required: ['issue', 'severity', 'impact'],
-      },
-    },
-    suggestions: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          field: { type: 'string' },
-          currentValue: { type: 'string' },
-          suggestedModification: { type: 'string' },
-          rationale: { type: 'string' },
-        },
-        required: ['field', 'currentValue', 'suggestedModification', 'rationale'],
-      },
-    },
-    checklist: {
-      type: 'array',
-      items: { type: 'string' },
-    },
-    disclaimer: { type: 'string' },
-  },
-  required: [
-    'scopeStatus',
-    'domain',
-    'readinessLevel',
-    'summary',
-    'checks',
-    'flawsAndChanges',
-    'suggestions',
-    'checklist',
-    'disclaimer',
-  ],
-};
+const STRICT_DOMAIN_INSTRUCTION = RULES_DATA.strictDomainInstruction;
+const CHECKER_RESPONSE_SCHEMA = RULES_DATA.checkerResponseSchema;
 
 function sanitizeHttpUrl(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
@@ -241,110 +221,10 @@ function extractAllModelText(interaction: unknown): string {
   return '';
 }
 
-interface OfficialPortalRef {
-  authority: string;
-  department: 'fire' | 'environment' | 'pcb';
-  scope: 'Central' | 'State';
-  url: string;
-}
-
-const CENTRAL_OFFICIAL_PORTALS: OfficialPortalRef[] = [
-  {
-    authority: 'MoEFCC PARIVESH Portal (Environment Clearance)',
-    department: 'environment',
-    scope: 'Central',
-    url: 'https://parivesh.nic.in',
-  },
-  {
-    authority: 'Central Pollution Control Board (CPCB)',
-    department: 'pcb',
-    scope: 'Central',
-    url: 'https://cpcb.nic.in',
-  },
-  {
-    authority: 'Bureau of Indian Standards (NBC Part 4 Fire Safety)',
-    department: 'fire',
-    scope: 'Central',
-    url: 'https://www.bis.gov.in',
-  },
-  {
-    authority: 'Ministry of Environment, Forest & Climate Change (MoEFCC)',
-    department: 'environment',
-    scope: 'Central',
-    url: 'https://moef.gov.in',
-  },
-];
-
-const STATE_OFFICIAL_PORTALS: Record<string, OfficialPortalRef[]> = {
-  telangana: [
-    { authority: 'Telangana State Disaster Response & Fire Services', department: 'fire', scope: 'State', url: 'https://fire.telangana.gov.in' },
-    { authority: 'Telangana Pollution Control Board (TGPCB)', department: 'pcb', scope: 'State', url: 'https://tgpcb.cgg.gov.in' },
-    { authority: 'SEIAA Telangana (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  'andhra pradesh': [
-    { authority: 'AP State Disaster Response & Fire Services', department: 'fire', scope: 'State', url: 'https://fire.ap.gov.in' },
-    { authority: 'Andhra Pradesh Pollution Control Board (APPCB)', department: 'pcb', scope: 'State', url: 'https://pcb.ap.gov.in' },
-    { authority: 'SEIAA Andhra Pradesh (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  maharashtra: [
-    { authority: 'Maharashtra Pollution Control Board (MPCB)', department: 'pcb', scope: 'State', url: 'https://www.mpcb.gov.in' },
-    { authority: 'Maharashtra Fire Services', department: 'fire', scope: 'State', url: 'https://www.mahafireservice.gov.in' },
-    { authority: 'SEIAA Maharashtra (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  karnataka: [
-    { authority: 'Karnataka State Pollution Control Board (KSPCB)', department: 'pcb', scope: 'State', url: 'https://kspcb.karnataka.gov.in' },
-    { authority: 'Karnataka State Fire & Emergency Services', department: 'fire', scope: 'State', url: 'https://ksfesonline.karnataka.gov.in' },
-    { authority: 'SEIAA Karnataka (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  'tamil nadu': [
-    { authority: 'Tamil Nadu Pollution Control Board (TNPCB)', department: 'pcb', scope: 'State', url: 'https://tnpcb.gov.in' },
-    { authority: 'Tamil Nadu Fire & Rescue Services', department: 'fire', scope: 'State', url: 'https://tnfrs.tn.gov.in' },
-    { authority: 'SEIAA Tamil Nadu (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  gujarat: [
-    { authority: 'Gujarat Pollution Control Board (GPCB)', department: 'pcb', scope: 'State', url: 'https://gpcb.gujarat.gov.in' },
-    { authority: 'SEIAA Gujarat (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  'delhi (nct)': [
-    { authority: 'Delhi Pollution Control Committee (DPCC)', department: 'pcb', scope: 'State', url: 'https://www.dpcc.delhigovt.nic.in' },
-    { authority: 'Delhi Fire Service', department: 'fire', scope: 'State', url: 'https://dfs.delhi.gov.in' },
-    { authority: 'SEIAA Delhi (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  kerala: [
-    { authority: 'Kerala State Pollution Control Board (KSPCB)', department: 'pcb', scope: 'State', url: 'https://keralapcb.nic.in' },
-    { authority: 'SEIAA Kerala (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  'uttar pradesh': [
-    { authority: 'Uttar Pradesh Pollution Control Board (UPPCB)', department: 'pcb', scope: 'State', url: 'https://www.uppcb.com' },
-    { authority: 'SEIAA Uttar Pradesh (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  'west bengal': [
-    { authority: 'West Bengal Pollution Control Board (WBPCB)', department: 'pcb', scope: 'State', url: 'https://www.wbpcb.gov.in' },
-    { authority: 'SEIAA West Bengal (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  rajasthan: [
-    { authority: 'Rajasthan State Pollution Control Board (RSPCB)', department: 'pcb', scope: 'State', url: 'https://environment.rajasthan.gov.in' },
-    { authority: 'SEIAA Rajasthan (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  odisha: [
-    { authority: 'Odisha State Pollution Control Board (OSPCB)', department: 'pcb', scope: 'State', url: 'https://ospcboard.org' },
-    { authority: 'SEIAA Odisha (via PARIVESH)', department: 'environment', scope: 'State', url: 'https://parivesh.nic.in' },
-  ],
-  punjab: [
-    { authority: 'Punjab Pollution Control Board (PPCB)', department: 'pcb', scope: 'State', url: 'https://ppcb.punjab.gov.in' },
-  ],
-  haryana: [
-    { authority: 'Haryana State Pollution Control Board (HSPCB)', department: 'pcb', scope: 'State', url: 'https://hspcb.org.in' },
-  ],
-  'madhya pradesh': [
-    { authority: 'Madhya Pradesh Pollution Control Board (MPPCB)', department: 'pcb', scope: 'State', url: 'https://mppcb.mp.gov.in' },
-  ],
-};
-
 function resolveOfficialPortals(jurisdiction: string, domain: string): OfficialPortalRef[] {
   const key = jurisdiction.trim().toLowerCase();
-  const stateMatches = STATE_OFFICIAL_PORTALS[key] ?? [];
-  const combined = [...stateMatches, ...CENTRAL_OFFICIAL_PORTALS];
+  const stateMatches = PORTALS_DATA.statePortals[key] ?? [];
+  const combined = [...stateMatches, ...PORTALS_DATA.centralPortals];
   const filtered =
     domain === 'all' ? combined : combined.filter((p) => p.department === domain);
 
@@ -371,14 +251,7 @@ function formatOfficialPortalsPrompt(portals: OfficialPortalRef[]): string {
 function isOfficialGovUrl(rawUrl: string): boolean {
   try {
     const host = new URL(rawUrl).hostname.toLowerCase();
-    return (
-      host.endsWith('.gov.in') ||
-      host.endsWith('.nic.in') ||
-      host === 'uppcb.com' ||
-      host === 'www.uppcb.com' ||
-      host === 'ospcboard.org' ||
-      host === 'hspcb.org.in'
-    );
+    return host.endsWith('.gov.in') || host.endsWith('.nic.in') || OFFICIAL_HOST_ALLOWLIST.has(host);
   } catch {
     return false;
   }
@@ -599,9 +472,30 @@ async function createServer() {
     next();
   });
 
-  // Public health endpoint
+  // Structured API request logger (excludes query strings, bodies, and secrets)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!req.path.startsWith('/api/')) {
+      next();
+      return;
+    }
+    const start = Date.now();
+    res.on('finish', () => {
+      console.log(
+        `[${new Date().toISOString()}] ${req.method} ${req.path} ${res.statusCode} ${Date.now() - start}ms`
+      );
+    });
+    next();
+  });
+
+  // Public health endpoint confirming server + connected backend data
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, mode: fs.existsSync(distIndexFile) ? 'static-ready' : 'dev' });
+    res.json({
+      ok: true,
+      mode: fs.existsSync(distIndexFile) ? 'static-ready' : 'dev',
+      dataConnected: true,
+      statesCount: PORTALS_DATA.states.length,
+      portalsCount: PORTALS_DATA.portalDirectory.length,
+    });
   });
 
   // Helper to resolve public site origin safely for SEO files
@@ -695,9 +589,6 @@ async function createServer() {
     expiresAt: number;
   }
 
-  const MAX_CACHE_ENTRIES = 200;
-  const QUICK_CACHE_TTL_MS = 30 * 60 * 1000;
-  const WEB_CACHE_TTL_MS = 15 * 60 * 1000;
   const answerCache = new Map<string, CachedAnswer>();
   const updatesCache = new Map<string, CachedUpdate>();
 
@@ -789,6 +680,23 @@ async function createServer() {
     const rawDomain = typeof req.query.domain === 'string' ? req.query.domain.toLowerCase() : 'all';
     const domain = ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all';
     res.json({ portals: resolveOfficialPortals(rawState, domain) });
+  });
+
+  // Expose full connected portal directory dataset
+  app.get('/api/noc/portals-directory', (req: Request, res: Response) => {
+    const rawState = typeof req.query.state === 'string' ? req.query.state.trim().toLowerCase() : '';
+    const rawDomain = typeof req.query.domain === 'string' ? req.query.domain.toLowerCase() : 'all';
+    const domain = ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all';
+    const portals = PORTALS_DATA.portalDirectory.filter((entry) => {
+      const stateMatch = !rawState || entry.state.toLowerCase() === rawState;
+      const domainMatch = domain === 'all' || entry.department === domain;
+      return stateMatch && domainMatch;
+    });
+    res.json({
+      states: PORTALS_DATA.states,
+      languages: PORTALS_DATA.languages.map(({ code, label }) => ({ code, label })),
+      portals,
+    });
   });
 
   const buildAskPrompt = (params: {
@@ -926,7 +834,7 @@ async function createServer() {
       const stream = await withTimeout(
         callWithRetry(() =>
           ai.interactions.create({
-            model: parsed.useWebSearch ? 'gemini-helium' : 'gemini-3.5-flash-lite',
+            model: parsed.useWebSearch ? RULES_DATA.models.webSearch : RULES_DATA.models.quickSearch,
             input: prompt,
             system_instruction: STRICT_DOMAIN_INSTRUCTION,
             generation_config: {
@@ -939,7 +847,7 @@ async function createServer() {
             store: false,
           })
         ),
-        12000,
+        SEARCH_TIMEOUT_MS,
         'SEARCH_TIMEOUT'
       );
 
@@ -1093,7 +1001,7 @@ async function createServer() {
       const interaction = await withTimeout(
         callWithRetry(() =>
           ai.interactions.create({
-            model: parsed.useWebSearch ? 'gemini-helium' : 'gemini-3.5-flash-lite',
+            model: parsed.useWebSearch ? RULES_DATA.models.webSearch : RULES_DATA.models.quickSearch,
             input: prompt,
             system_instruction: STRICT_DOMAIN_INSTRUCTION,
             generation_config: {
@@ -1105,7 +1013,7 @@ async function createServer() {
             store: false,
           })
         ),
-        12000,
+        SEARCH_TIMEOUT_MS,
         'SEARCH_TIMEOUT'
       );
 
@@ -1215,7 +1123,7 @@ async function createServer() {
       const interaction = await withTimeout(
         callWithRetry(() =>
           ai.interactions.create({
-            model: 'gemini-helium',
+            model: RULES_DATA.models.updates,
             input: prompt,
             system_instruction: STRICT_DOMAIN_INSTRUCTION,
             generation_config: { thinking_level: 'low' },
@@ -1223,7 +1131,7 @@ async function createServer() {
             store: false,
           })
         ),
-        18000,
+        UPDATES_TIMEOUT_MS,
         'UPDATES_TIMEOUT'
       );
 
@@ -1370,7 +1278,7 @@ async function createServer() {
       const interaction = await withTimeout(
         callWithRetry(() =>
           ai.interactions.create({
-            model: 'gemini-3.5-flash-lite',
+            model: RULES_DATA.models.dataChecker,
             input: inputContent,
             system_instruction: STRICT_DOMAIN_INSTRUCTION,
             generation_config: { thinking_level: 'minimal' },
@@ -1382,7 +1290,7 @@ async function createServer() {
             store: false,
           })
         ),
-        20000,
+        CHECKER_TIMEOUT_MS,
         'CHECKER_TIMEOUT'
       );
 
@@ -1497,12 +1405,31 @@ async function createServer() {
     }
   });
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Chaithu server listening on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `[${new Date().toISOString()}] Chaithu server listening on http://0.0.0.0:${PORT} ` +
+        `(mode=${fs.existsSync(distIndexFile) ? 'static-ready' : 'dev'}, ` +
+        `states=${PORTALS_DATA.states.length}, portals=${PORTALS_DATA.portalDirectory.length}, ` +
+        `quickModel=${RULES_DATA.models.quickSearch}, checkerModel=${RULES_DATA.models.dataChecker})`
+    );
   });
+
+  server.on('error', (err) => {
+    console.error(`[${new Date().toISOString()}] Fatal server bind error:`, err);
+    process.exit(1);
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(`[${new Date().toISOString()}] Received ${signal}, shutting down cleanly...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 createServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error(`[${new Date().toISOString()}] Failed to start server:`, err);
   process.exit(1);
 });

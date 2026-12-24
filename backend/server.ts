@@ -461,8 +461,29 @@ async function createServer() {
     next();
   });
 
+  // Structured API request logger (excludes query strings, bodies, and secrets)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!req.path.startsWith('/api/')) {
+      next();
+      return;
+    }
+    const start = Date.now();
+    res.on('finish', () => {
+      console.log(
+        `[${new Date().toISOString()}] ${req.method} ${req.path} ${res.statusCode} ${Date.now() - start}ms`
+      );
+    });
+    next();
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'chaithu-backend' });
+    res.json({
+      ok: true,
+      service: 'chaithu-backend',
+      dataConnected: true,
+      statesCount: PORTALS_DATA.states.length,
+      portalsCount: PORTALS_DATA.portalDirectory.length,
+    });
   });
 
   // Expose full structured portal data
@@ -1178,12 +1199,30 @@ async function createServer() {
     }
   });
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Chaithu standalone backend listening on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `[${new Date().toISOString()}] Chaithu standalone backend listening on http://0.0.0.0:${PORT} ` +
+        `(states=${PORTALS_DATA.states.length}, portals=${PORTALS_DATA.portalDirectory.length}, ` +
+        `quickModel=${RULES_DATA.models.quickSearch}, checkerModel=${RULES_DATA.models.dataChecker})`
+    );
   });
+
+  server.on('error', (err) => {
+    console.error(`[${new Date().toISOString()}] Fatal backend bind error:`, err);
+    process.exit(1);
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(`[${new Date().toISOString()}] Received ${signal}, shutting down cleanly...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 createServer().catch((err) => {
-  console.error('Failed to start backend server:', err);
+  console.error(`[${new Date().toISOString()}] Failed to start backend server:`, err);
   process.exit(1);
 });

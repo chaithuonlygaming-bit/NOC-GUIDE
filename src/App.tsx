@@ -4,7 +4,7 @@
  */
 
 import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { SlidersHorizontal } from 'lucide-react';
+import { Phone, SlidersHorizontal } from 'lucide-react';
 import { BackgroundLayer } from './components/BackgroundLayer';
 import { SiteLandingView } from './components/SiteLandingView';
 import { ACCENTS, DEFAULT_CONFIG, FONT_PAIRS } from './data/presets';
@@ -429,13 +429,22 @@ export default function App() {
         {activeTab !== 'home' && (
           <footer className="px-6 py-5">
             <div className={`mx-auto flex flex-wrap max-w-6xl items-center justify-between gap-3 text-xs ${surface.textMuted}`}>
-              <button
-                type="button"
-                onClick={() => setActiveTab('home')}
-                className={surface.textMutedHover}
-              >
-                {brandName} · Back to Home
-              </button>
+              <div className="flex flex-wrap items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('home')}
+                  className={surface.textMutedHover}
+                >
+                  {brandName} · Back to Home
+                </button>
+                <a
+                  href="tel:9160870203"
+                  className={`inline-flex items-center gap-1.5 font-medium transition-colors tabular-nums ${surface.textMutedHover}`}
+                >
+                  <Phone className="h-3.5 w-3.5 shrink-0" />
+                  <span>Contact: 9160870203</span>
+                </a>
+              </div>
               <div className="flex flex-wrap items-center gap-4">
                 <button
                   type="button"

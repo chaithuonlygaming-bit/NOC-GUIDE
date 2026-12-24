@@ -6,6 +6,7 @@ import {
   Flame,
   Globe,
   Loader2,
+  Phone,
   Send,
   SlidersHorizontal,
   Square,
@@ -808,12 +809,21 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
 
       {/* Quiet Website Footer Mirror */}
       <div className={`pt-8 border-t ${surface.border} flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs ${surface.textMuted}`}>
-        <div>
-          <span className={`font-display font-semibold text-sm ${surface.textPrimary}`}>
-            {brandName}
-          </span>
-          <span className="mx-2">·</span>
-          <span>Public Fire, Environment &amp; PCB NOC Advisory</span>
+        <div className="space-y-1.5">
+          <div>
+            <span className={`font-display font-semibold text-sm ${surface.textPrimary}`}>
+              {brandName}
+            </span>
+            <span className="mx-2">·</span>
+            <span>Public Fire, Environment &amp; PCB NOC Advisory</span>
+          </div>
+          <a
+            href="tel:9160870203"
+            className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors tabular-nums ${surface.textMutedHover}`}
+          >
+            <Phone className="h-3.5 w-3.5 shrink-0" />
+            <span>Contact: 9160870203</span>
+          </a>
         </div>
         <div className="flex flex-wrap items-center gap-5">
           <button type="button" onClick={() => onNavigate('agent')} className={surface.textMutedHover}>

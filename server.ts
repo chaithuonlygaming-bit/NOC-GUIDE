@@ -1006,6 +1006,19 @@ async function createServer() {
     });
   });
 
+  const getAskScopeRule = (domain: string): string => {
+    switch (domain) {
+      case 'fire':
+        return '- STRICT BOX SCOPE (Fire NOC ONLY): You are inside the dedicated Fire NOC doubts box. ONLY answer questions about Fire Safety & Fire Department NOC (NBC Part 4, exits, staircases, fire setbacks, hydrants, sprinklers, alarms, fire water tanks, fire pumps, Provisional/Final Fire NOC, renewals, fire audits). If the question is about Environment Clearance, Pollution Control Board (PCB), or general non-fire building/construction (e.g., FSI/FAR, concrete curing, plumbing, general site work), DO NOT answer it—reply ONLY with this exact message: "This box only answers Fire Safety & Fire NOC doubts. Please switch to the Environment, PCB, or All & Construction section for this question." Only if the topic is completely unrelated to compliance or buildings (e.g., recipes, movies, sports, gaming, coding), reply ONLY with exact text: Coming soon';
+      case 'environment':
+        return '- STRICT BOX SCOPE (Environment Clearance ONLY): You are inside the dedicated Environment Clearance doubts box. ONLY answer questions about Environment Clearance & Standards (MoEFCC, PARIVESH, EIA Notification 2006, SEIAA/SEAC, Category A/B1/B2 screening, green belt ratios, rainwater harvesting for EC, STP/solid waste EC conditions, EMP). If the question is about Fire Safety/NOC, PCB-only industrial consents/effluent/stack limits, or general non-environment building/construction (e.g., FSI/FAR, concrete curing, staircases), DO NOT answer it—reply ONLY with this exact message: "This box only answers Environment Clearance doubts. Please switch to the Fire NOC, PCB, or All & Construction section for this question." Only if the topic is completely unrelated to compliance or buildings (e.g., recipes, movies, sports, gaming, coding), reply ONLY with exact text: Coming soon';
+      case 'pcb':
+        return '- STRICT BOX SCOPE (PCB ONLY): You are inside the dedicated Pollution Control Board (PCB) doubts box. ONLY answer questions about CPCB / State PCB / PCC (Red/Orange/Green/White industry categories, Consent to Establish / CTE, Consent to Operate / CTO, effluent discharge limits pH/BOD/COD/TSS, ETP/ZLD, DG set/boiler stack emissions PM/SO2/NOx, noise norms, hazardous/e-waste/plastic/biomedical waste). If the question is about Fire Safety/NOC, Environment Clearance/EIA/SEIAA, or general non-PCB building/construction (e.g., FSI/FAR, concrete curing, staircases), DO NOT answer it—reply ONLY with this exact message: "This box only answers Pollution Control Board (PCB) doubts. Please switch to the Fire NOC, Environment, or All & Construction section for this question." Only if the topic is completely unrelated to compliance or buildings (e.g., recipes, movies, sports, gaming, coding), reply ONLY with exact text: Coming soon';
+      default:
+        return '- FULL SCOPE (All & Construction): Answer ALL doubts according to the user\'s question across Fire Safety / Fire NOC, Environment Clearance / Standards, Pollution Control Board (PCB) NOC / Standards, AND any general question relating to these topics, buildings, or construction (permissions, setbacks, FSI/FAR, Occupancy/Completion Certificate, concrete/structural/MEP safety, drainage, C&D waste, dust/noise control, green building, renovation, etc.). Only if completely unrelated (e.g., recipes, movies, sports, gaming, coding), reply ONLY with exact text: Coming soon';
+    }
+  };
+
   const buildAskPrompt = (params: {
     domain: string;
     jurisdiction: string;
@@ -1019,18 +1032,19 @@ async function createServer() {
       `Focus area: ${domainLabel(params.domain)}.`,
       `Jurisdiction: ${params.jurisdiction}.`,
       `Language: ${getLanguageInstruction(params.language)}`,
-      formatOfficialPortalsPrompt(params.officialPortals),
+      params.domain === 'all' ? formatOfficialPortalsPrompt(params.officialPortals) : formatOfficialPortalsPrompt(params.officialPortals.filter((p) => p.department === params.domain)),
       params.historyLines.length > 0
         ? `\nRecent conversation:\n${params.historyLines.join('\n')}`
         : '',
       `\nUser question or doubt: ${params.question}`,
       '',
       'Instructions:',
-      '- FIRST check scope: only answer Fire Safety / Fire NOC, Environment Clearance / Standards, or Pollution Control Board (PCB) NOC / Standards. If the question is outside these three topics, reply ONLY with exact text: Coming soon',
+      getAskScopeRule(params.domain),
+      '- Never ignore the STRICT BOX SCOPE above. For a specific department box (Fire NOC, Environment, or PCB), refuse questions belonging to another department or general construction.',
       '- For in-scope questions, give the direct answer in the very first 1-2 sentences. Do NOT dump unrelated checklists or generic boilerplate.',
       params.useWebSearch
-        ? '- Search across ALL reputable websites related to Fire Safety/NOC, Environment Clearance, or PCB compliance—including official central/state board portals (.gov.in / .nic.in) as well as trusted technical guides, compliance articles, industry standards sites, and legal explainers. Prioritize official board rules where numbers conflict and cite the links used.'
-        : '- Draw on authoritative standards and widely recognized technical/compliance references related to Fire Safety/NOC, Environment Clearance, and PCB (not only official government board portals, though prioritize official limits when they differ).',
+        ? '- Search across ALL reputable websites related to the active focus area—including official central/state board portals (.gov.in / .nic.in) as well as trusted technical guides, NBC references, compliance articles, and industry sites. Prioritize official rules where numbers conflict and cite the links used.'
+        : '- Draw on authoritative standards (NBC 2016, Model Building Bye-Laws, CPCB/MoEFCC/State norms) and widely recognized engineering/compliance references matching the active focus area.',
       '- Follow with 3-4 short, scannable plain-text bullets directly relevant to the question: applicable standard/limit, key flaw or pitfall to watch, and how to modify or prepare the data if applicable.',
       params.useWebSearch
         ? '- Keep the full reply crisp (under ~180 words unless detailed breakdown is explicitly requested). If a state-specific detail varies, note it clearly.'

@@ -244,7 +244,7 @@ export default function App() {
   const handleAskFromLanding = (prompt: string, domain: NocDomain = 'all', state?: string) => {
     if (state) setSelectedState(state);
     setPendingQuery({ prompt, domain, id: Date.now() });
-    setActiveTab('agent');
+    setActiveTab('home');
   };
 
   return (
@@ -334,13 +334,11 @@ export default function App() {
               onStateChange={setSelectedState}
               language={language}
               onLanguageChange={setLanguage}
-              onNavigate={setActiveTab}
-              onAskFromLanding={handleAskFromLanding}
+              messages={agentMessages}
+              onMessagesChange={setAgentMessages}
               onOpenChecker={handleGoToChecker}
-              onOpenCustomizer={() => setDrawerOpen(true)}
-              onSaveExchange={(userMsg, assistantMsg) =>
-                setAgentMessages((prev) => [...prev, userMsg, assistantMsg])
-              }
+              pendingQuery={pendingQuery}
+              onPendingQueryHandled={() => setPendingQuery(null)}
             />
           )}
 
@@ -354,16 +352,12 @@ export default function App() {
             {activeTab === 'agent' && (
               <NocAgentView
                 config={config}
-                messages={agentMessages}
-                onMessagesChange={setAgentMessages}
                 onGoToChecker={(d) => handleGoToChecker(d)}
                 onOpenPortals={() => setActiveTab('portals')}
                 selectedState={selectedState}
                 onStateChange={setSelectedState}
                 language={language}
                 onLanguageChange={setLanguage}
-                pendingQuery={pendingQuery}
-                onPendingQueryHandled={() => setPendingQuery(null)}
               />
             )}
 

@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight,
   ArrowUpRight,
+  Building2,
   Droplets,
   Flame,
   Globe,
@@ -9,12 +9,12 @@ import {
   Phone,
   Send,
   Square,
+  Trash2,
   Trees,
   Zap,
 } from 'lucide-react';
 import { INDIA_STATES, LANGUAGE_OPTIONS } from '../data/states';
 import {
-  ActiveTab,
   GroundedSource,
   LanguageCode,
   NocChatMessage,
@@ -30,30 +30,116 @@ interface SiteLandingViewProps {
   onStateChange: (state: string) => void;
   language: LanguageCode;
   onLanguageChange: (lang: LanguageCode) => void;
-  onNavigate: (tab: ActiveTab) => void;
-  onAskFromLanding: (prompt: string, domain?: NocDomain) => void;
+  messages: NocChatMessage[];
+  onMessagesChange: (messages: NocChatMessage[]) => void;
   onOpenChecker: (domain?: NocDomain) => void;
-  onOpenCustomizer: () => void;
-  onSaveExchange: (userMsg: NocChatMessage, assistantMsg: NocChatMessage) => void;
+  pendingQuery?: { prompt: string; domain: NocDomain; id: number } | null;
+  onPendingQueryHandled?: () => void;
 }
 
-const QUICK_DOUBTS: { domain: NocDomain; label: string; prompt: string }[] = [
+const TAB_CONFIG: Record<
+  NocDomain,
   {
-    domain: 'fire',
-    label: 'Fire NOC staircase & water tank',
-    prompt: 'What staircase width and fire water tank size are required for an 18m commercial building Fire NOC?',
+    label: string;
+    scopeNote: string;
+    placeholder: string;
+    examples: { label: string; prompt: string }[];
+  }
+> = {
+  all: {
+    label: 'All & Construction',
+    scopeNote:
+      'Answers all doubts across Fire NOC, Environment Clearance, PCB, buildings, and general construction.',
+    placeholder:
+      'Ask any doubt here... (Fire NOC, Environment Clearance, PCB, building permissions, setbacks, FSI, or construction)',
+    examples: [
+      {
+        label: 'Building setbacks, FSI & OC',
+        prompt:
+          'What are the general setback, FSI/FAR, parking, and Occupancy Certificate rules before constructing a commercial or residential building?',
+      },
+      {
+        label: 'Construction dust & C&D waste',
+        prompt:
+          'What pollution, dust control, noise, and C&D waste precautions are mandatory during building construction?',
+      },
+      {
+        label: 'Concrete curing & site safety',
+        prompt:
+          'What concrete curing period and basic worker safety measures should be followed on a house construction site?',
+      },
+    ],
   },
-  {
-    domain: 'environment',
-    label: 'When is Environment Clearance needed?',
-    prompt: 'What built-up area requires Environment Clearance and what green belt ratio is expected?',
+  fire: {
+    label: 'Fire NOC',
+    scopeNote: 'Strictly answers Fire Safety & Fire NOC doubts only.',
+    placeholder:
+      'Ask only Fire Safety & Fire NOC doubts... (e.g., staircase width, hydrants, sprinklers, water tank, NOC renewal)',
+    examples: [
+      {
+        label: 'Staircase & water tank size',
+        prompt:
+          'What staircase width and fire water tank size are required for an 18m commercial building Fire NOC?',
+      },
+      {
+        label: 'Sprinkler & alarm norms',
+        prompt:
+          'When are automatic sprinklers, smoke detectors, and wet risers mandatory under NBC Part 4?',
+      },
+      {
+        label: 'Provisional vs Final Fire NOC',
+        prompt:
+          'What is the difference between Provisional Fire NOC and Final Fire NOC, and how long is it valid?',
+      },
+    ],
   },
-  {
-    domain: 'pcb',
-    label: 'Red / Orange / Green PCB category',
-    prompt: 'How do I know if my business is Red, Orange, Green, or White category for Pollution Control Board CTE/CTO?',
+  environment: {
+    label: 'Environment',
+    scopeNote: 'Strictly answers Environment Clearance doubts only.',
+    placeholder:
+      'Ask only Environment Clearance doubts... (e.g., EIA Category A/B, built-up area threshold, green belt, PARIVESH)',
+    examples: [
+      {
+        label: 'Built-up area threshold',
+        prompt:
+          'What built-up area requires Environment Clearance under EIA Notification 2006 and what green belt ratio is expected?',
+      },
+      {
+        label: 'Category A vs B1 vs B2',
+        prompt:
+          'How are projects classified into Category A, B1, and B2 for SEIAA or MoEFCC Environment Clearance?',
+      },
+      {
+        label: 'PARIVESH filing documents',
+        prompt:
+          'What key forms and studies (Form 1, Form 1A, EMP) are required for PARIVESH Environment Clearance?',
+      },
+    ],
   },
-];
+  pcb: {
+    label: 'PCB',
+    scopeNote: 'Strictly answers Pollution Control Board (PCB) doubts only.',
+    placeholder:
+      'Ask only PCB doubts... (e.g., Red/Orange/Green category, CTE/CTO, BOD/COD limits, ETP/ZLD, stack height)',
+    examples: [
+      {
+        label: 'Red / Orange / Green category',
+        prompt:
+          'How do I know if my business is Red, Orange, Green, or White category for Pollution Control Board CTE/CTO?',
+      },
+      {
+        label: 'Effluent & ETP limits',
+        prompt:
+          'What are the standard CPCB effluent discharge limits for pH, BOD, COD, TSS, and Oil & Grease?',
+      },
+      {
+        label: 'DG set stack & noise rules',
+        prompt:
+          'What stack height and acoustic enclosure standards apply to diesel generator (DG) sets under PCB norms?',
+      },
+    ],
+  },
+};
 
 function safeExternalUrl(raw: string): string | null {
   try {
@@ -71,32 +157,49 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
   onStateChange,
   language,
   onLanguageChange,
-  onNavigate,
-  onAskFromLanding,
+  messages,
+  onMessagesChange,
   onOpenChecker,
-  onOpenCustomizer,
-  onSaveExchange,
+  pendingQuery,
+  onPendingQueryHandled,
 }) => {
   const [question, setQuestion] = useState('');
   const [domain, setDomain] = useState<NocDomain>('all');
   const [useWebSearch, setUseWebSearch] = useState(false);
-
   const [streaming, setStreaming] = useState(false);
-  const [activeQuestion, setActiveQuestion] = useState('');
-  const [activeDomain, setActiveDomain] = useState<NocDomain>('all');
-  const [answerText, setAnswerText] = useState('');
-  const [answerSources, setAnswerSources] = useState<GroundedSource[]>([]);
-  const [answerPortals, setAnswerPortals] = useState<OfficialPortalRef[]>([]);
-  const [answerMeta, setAnswerMeta] = useState<{ mode: 'quick' | 'web'; cached: boolean } | null>(
-    null
-  );
-  const [answerOutOfScope, setAnswerOutOfScope] = useState(false);
-  const [answerError, setAnswerError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const handledQueryIdRef = useRef<number | null>(null);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const doubtsSectionRef = useRef<HTMLElement | null>(null);
 
   const surface = getSurfaceClasses(config);
   const brandName = config.displayName.trim() || 'Chaithu';
+  const activeTabInfo = TAB_CONFIG[domain];
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (messages.length > 0 && streaming) {
+      threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [messages.length, streaming]);
+
+  useEffect(() => {
+    if (pendingQuery && pendingQuery.id !== handledQueryIdRef.current) {
+      handledQueryIdRef.current = pendingQuery.id;
+      setDomain(pendingQuery.domain);
+      doubtsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      void askInline(pendingQuery.prompt, pendingQuery.domain);
+      onPendingQueryHandled?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingQuery]);
 
   const handleStop = () => {
     abortRef.current?.abort();
@@ -109,22 +212,42 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
     const targetDomain = domainOverride ?? domain;
     if (!cleaned) return;
 
-    // Cancel any previous in-flight request cleanly
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
     setDomain(targetDomain);
-    setActiveQuestion(cleaned);
-    setActiveDomain(targetDomain);
-    setAnswerText('');
-    setAnswerSources([]);
-    setAnswerPortals([]);
-    setAnswerMeta(null);
-    setAnswerOutOfScope(false);
-    setAnswerError(null);
-    setStreaming(true);
+    setError(null);
     setQuestion('');
+
+    const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const userMsg: NocChatMessage = {
+      id: `msg-u-${Date.now()}`,
+      role: 'user',
+      text: cleaned,
+      domain: targetDomain,
+      timestamp: ts,
+    };
+    const botId = `msg-a-${Date.now() + 1}`;
+    const placeholderBot: NocChatMessage = {
+      id: botId,
+      role: 'assistant',
+      text: '',
+      domain: targetDomain,
+      sources: [],
+      officialPortals: [],
+      timestamp: ts,
+      mode: useWebSearch ? 'web' : 'quick',
+    };
+
+    const history = messages
+      .filter((m) => !m.isError && !m.outOfScope && m.domain === targetDomain && m.text.trim())
+      .slice(-8)
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    const baseMessages = [...messages, userMsg];
+    onMessagesChange([...baseMessages, placeholderBot]);
+    setStreaming(true);
 
     let accumulated = '';
     let collectedSources: GroundedSource[] = [];
@@ -135,6 +258,22 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
       cached: false,
     };
 
+    const syncBot = (overrides?: Partial<NocChatMessage>) => {
+      onMessagesChange([
+        ...baseMessages,
+        {
+          ...placeholderBot,
+          text: accumulated,
+          sources: collectedSources,
+          officialPortals: collectedPortals,
+          outOfScope: isOutOfScope,
+          mode: resolvedMeta.mode,
+          cached: resolvedMeta.cached,
+          ...overrides,
+        },
+      ]);
+    };
+
     try {
       await streamNocAsk(
         {
@@ -143,75 +282,58 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
           jurisdiction: selectedState,
           language,
           useWebSearch,
-          history: [],
+          history,
         },
         {
           onMeta: (meta) => {
             resolvedMeta = { mode: meta.mode, cached: meta.cached };
-            setAnswerMeta(resolvedMeta);
             if (Array.isArray(meta.officialPortals) && meta.officialPortals.length > 0) {
               collectedPortals = meta.officialPortals;
-              setAnswerPortals(meta.officialPortals);
             }
+            syncBot();
           },
           onDelta: (chunk) => {
             accumulated += chunk;
-            setAnswerText(accumulated);
+            syncBot();
           },
           onSources: (sources) => {
             collectedSources = sources;
-            setAnswerSources(sources);
+            syncBot();
           },
           onDone: (info) => {
             isOutOfScope = info.outOfScope;
-            setAnswerOutOfScope(info.outOfScope);
             if (info.outOfScope) {
               accumulated = 'Coming soon';
               collectedSources = [];
               collectedPortals = [];
-              setAnswerText('Coming soon');
-              setAnswerSources([]);
-              setAnswerPortals([]);
             } else if (Array.isArray(info.officialPortals)) {
               collectedPortals = info.officialPortals;
-              setAnswerPortals(info.officialPortals);
             }
+            syncBot();
           },
         },
         controller.signal
       );
 
-      if (accumulated.trim() && !isOutOfScope) {
-        const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        onSaveExchange(
-          {
-            id: `msg-u-${Date.now()}`,
-            role: 'user',
-            text: cleaned,
-            domain: targetDomain,
-            timestamp: ts,
-          },
-          {
-            id: `msg-a-${Date.now() + 1}`,
-            role: 'assistant',
-            text: accumulated.trim(),
-            domain: targetDomain,
-            sources: collectedSources,
-            officialPortals: collectedPortals,
-            timestamp: ts,
-            outOfScope: false,
-            mode: resolvedMeta.mode,
-            cached: resolvedMeta.cached,
-          }
-        );
-      }
+      syncBot({
+        text: isOutOfScope ? 'Coming soon' : accumulated.trim() || 'No response received.',
+        outOfScope: isOutOfScope,
+      });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
+        if (!accumulated.trim()) {
+          onMessagesChange(baseMessages);
+        }
         return;
       }
       const message =
         err instanceof Error ? err.message : 'Unable to get an answer right now.';
-      setAnswerError(message);
+      setError(message);
+      syncBot({
+        text: message,
+        isError: true,
+        sources: [],
+      });
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -225,43 +347,96 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
     void askInline();
   };
 
-  const validSources = answerSources
-    .map((s) => ({ title: s.title, url: safeExternalUrl(s.url) }))
-    .filter((s): s is { title: string; url: string } => s.url !== null);
+  const renderSources = (sources?: GroundedSource[]) => {
+    if (!sources || sources.length === 0) return null;
+    const validSources = sources
+      .map((s) => ({ title: s.title, url: safeExternalUrl(s.url) }))
+      .filter((s): s is { title: string; url: string } => s.url !== null);
+    if (validSources.length === 0) return null;
+
+    return (
+      <div className={`mt-3 pt-3 border-t ${surface.border} space-y-1.5`}>
+        <div className={`text-[11px] font-medium ${surface.textMuted}`}>Verified web citations</div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          {validSources.map((src, idx) => (
+            <a
+              key={`${src.url}-${idx}`}
+              href={src.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline max-w-[260px] truncate ${surface.textSecondary}`}
+            >
+              <span className="truncate">{src.title || src.url}</span>
+              <ArrowUpRight className="h-3 w-3 shrink-0" />
+            </a>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const renderPortals = (portals?: OfficialPortalRef[]) => {
+    if (!portals || portals.length === 0) return null;
+    const valid = portals
+      .map((p) => ({ ...p, safeUrl: safeExternalUrl(p.url) }))
+      .filter((p): p is OfficialPortalRef & { safeUrl: string } => p.safeUrl !== null);
+    if (valid.length === 0) return null;
+
+    return (
+      <div className={`mt-3 pt-3 border-t ${surface.border} space-y-1.5`}>
+        <div className={`text-[11px] font-medium ${surface.textMuted}`}>
+          Official central &amp; state board portals referenced
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          {valid.map((portal) => (
+            <a
+              key={`${portal.authority}-${portal.url}`}
+              href={portal.safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline max-w-[300px] truncate ${surface.textSecondary}`}
+            >
+              <span className="truncate">
+                {portal.scope} · {portal.authority}
+              </span>
+              <ArrowUpRight className="h-3 w-3 shrink-0" />
+            </a>
+          ))}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 sm:py-12 space-y-14">
-      {/* 1. Question-First Hero: Type Any Doubt & Get a Quick Tailored Answer Right Here */}
-      <section className="space-y-6">
+      {/* 1. Doubts Section: Fire, Environment, PCB, Building & General Construction */}
+      <section ref={doubtsSectionRef} className="space-y-6">
         <div className="space-y-6">
           <div className="space-y-3">
             <p className={`text-xs font-medium tracking-wide ${surface.textSecondary}`}>
-              Free · Unlimited · Fire Safety, Environment &amp; Pollution Control Boards
+              Fire Safety · Environment · Pollution Control Board · Buildings &amp; Construction
             </p>
             <h1
               className={`font-display font-semibold tracking-tight leading-[1.08] text-balance ${surface.textPrimary}`}
               style={{ fontSize: 'clamp(2.1rem, 3.8vw, 3.35rem)' }}
             >
-              Type your NOC question or doubt. Get a quick, tailored answer.
+              Ask any NOC, building, or construction doubt.
             </h1>
             <p className={`text-sm sm:text-base leading-relaxed max-w-2xl ${surface.textSecondary}`}>
-              Ask directly about Fire NOC rules, Environment Clearance, or Pollution Control
-              Board CTE/CTO norms—and get clear standards, flaws to watch, and how to modify your
-              data.
+              Get quick answers on Fire Safety &amp; Fire NOC, Environment Clearance, Pollution
+              Control Board (PCB), and general questions about buildings, permissions, setbacks,
+              FSI, occupancy certificates, or any construction work.
             </p>
           </div>
 
-          {/* Primary Instant Question Box */}
-          <form
-            onSubmit={handleSubmit}
-            className={`p-5 app-radius space-y-4 ${surface.panel}`}
-          >
+          {/* Primary Doubts Box */}
+          <form onSubmit={handleSubmit} className={`p-5 app-radius space-y-4 ${surface.panel}`}>
             {/* Topic selector row + State & Language */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { id: 'all', label: 'All Three' },
+                    { id: 'all', label: 'All & Construction' },
                     { id: 'fire', label: 'Fire NOC' },
                     { id: 'environment', label: 'Environment' },
                     { id: 'pcb', label: 'PCB' },
@@ -285,14 +460,10 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
                   aria-label="Select state or baseline"
                   value={selectedState}
                   onChange={(e) => onStateChange(e.target.value)}
-                  className={`px-2.5 py-1.5 text-xs app-radius-sm outline-none max-w-[160px] ${surface.input}`}
+                  className={`px-2.5 py-1.5 text-xs app-radius-sm outline-none max-w-[175px] ${surface.input}`}
                 >
                   {INDIA_STATES.map((st) => (
-                    <option
-                      key={st}
-                      value={st}
-                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                    >
+                    <option key={st} value={st} className="bg-slate-900 text-slate-100">
                       {st}
                     </option>
                   ))}
@@ -304,11 +475,7 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
                   className={`px-2.5 py-1.5 text-xs app-radius-sm outline-none ${surface.input}`}
                 >
                   {LANGUAGE_OPTIONS.map((opt) => (
-                    <option
-                      key={opt.code}
-                      value={opt.code}
-                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                    >
+                    <option key={opt.code} value={opt.code} className="bg-slate-900 text-slate-100">
                       {opt.label}
                     </option>
                   ))}
@@ -316,10 +483,16 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
               </div>
             </div>
 
+            {/* Active Box Scope Note */}
+            <p className={`text-xs ${surface.textMuted}`}>
+              <span className={`font-semibold ${surface.textPrimary}`}>{activeTabInfo.label}:</span>{' '}
+              {activeTabInfo.scopeNote}
+            </p>
+
             {/* Question Input */}
             <div className="space-y-2.5">
               <label htmlFor="hero-noc-question" className="sr-only">
-                Type your Fire, Environment, or Pollution Control Board question or doubt
+                Type your doubt for {activeTabInfo.label}
               </label>
               <textarea
                 id="hero-noc-question"
@@ -333,7 +506,7 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
                     void askInline();
                   }
                 }}
-                placeholder="Type your question or doubt here... (e.g., How wide should a staircase be for a 18m building Fire NOC?)"
+                placeholder={activeTabInfo.placeholder}
                 className={`w-full px-4 py-3 text-sm sm:text-base leading-relaxed app-radius-sm outline-none resize-none ${surface.input}`}
               />
 
@@ -385,161 +558,129 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
               </div>
             </div>
 
-            {/* One-tap example doubts */}
-            {!activeQuestion && (
-              <div className={`pt-3 border-t ${surface.border} flex flex-wrap items-center gap-2`}>
-                <span className={`text-[11px] font-medium ${surface.textMuted}`}>Try asking:</span>
-                {QUICK_DOUBTS.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => void askInline(item.prompt, item.domain)}
-                    className={`px-2.5 py-1 text-xs app-radius-sm transition-colors ${surface.panelMuted} ${surface.textSecondary}`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            {error && <p className="text-xs text-rose-500">{error}</p>}
+
+            {/* One-tap example doubts tailored to the active tab */}
+            <div className={`pt-3 border-t ${surface.border} flex flex-wrap items-center gap-2`}>
+              <span className={`text-[11px] font-medium inline-flex items-center gap-1 ${surface.textMuted}`}>
+                <Building2 className="h-3 w-3" />
+                <span>Try asking ({activeTabInfo.label}):</span>
+              </span>
+              {activeTabInfo.examples.map((item) => (
+                <button
+                  key={`${domain}-${item.label}`}
+                  type="button"
+                  onClick={() => void askInline(item.prompt, domain)}
+                  className={`px-2.5 py-1 text-xs app-radius-sm transition-colors ${surface.panelMuted} ${surface.textSecondary}`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </form>
 
-          {/* Live Inline Tailored Answer Panel */}
-          {(activeQuestion || answerText || answerError) && (
+          {/* Inline Doubts & Follow-up Conversation Panel */}
+          {messages.length > 0 && (
             <div className={`p-6 app-radius space-y-4 ${surface.panel}`}>
-              <div className={`flex flex-wrap items-start justify-between gap-3 pb-3 border-b ${surface.border}`}>
-                <div className="space-y-1 min-w-0">
-                  <div className={`text-xs font-medium ${surface.textMuted}`}>
-                    Your question
-                    {answerMeta && !answerOutOfScope
-                      ? ` · ${answerMeta.mode === 'web' ? 'Web-verified' : 'Quick answer'}${
-                          answerMeta.cached ? ' · Instant' : ''
-                        }`
-                      : answerOutOfScope
-                        ? ' · Upcoming topic'
-                        : ''}
-                  </div>
-                  <p className={`text-sm font-medium ${surface.textPrimary}`}>{activeQuestion}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleStop();
-                    setActiveQuestion('');
-                    setAnswerText('');
-                    setAnswerSources([]);
-                    setAnswerPortals([]);
-                    setAnswerOutOfScope(false);
-                    setAnswerError(null);
-                    setAnswerMeta(null);
-                  }}
-                  className={`text-xs whitespace-nowrap shrink-0 transition-colors ${surface.textMutedHover}`}
-                >
-                  Clear
-                </button>
-              </div>
-
-              {answerError ? (
-                <div className="p-3.5 app-radius-sm bg-rose-500/15 border border-rose-500/40 text-sm text-rose-700 dark:text-rose-200">
-                  {answerError}
-                </div>
-              ) : answerOutOfScope ? (
-                <div className="space-y-1.5 py-1">
-                  <p className={`font-display text-xl font-semibold ${surface.textPrimary}`}>
-                    Coming soon
-                  </p>
-                  <p className={`text-xs leading-relaxed ${surface.textMuted}`}>
-                    This portal currently answers questions on Fire Safety &amp; Fire NOC,
-                    Environment Clearance, and Pollution Control Board (PCB) standards.
-                  </p>
-                </div>
-              ) : (
-                <div className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${surface.textPrimary}`}>
-                  {answerText || (
-                    <span className={`inline-flex items-center gap-2 text-xs ${surface.textMuted}`}>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin accent-text" />
-                      <span>
-                        {useWebSearch
-                          ? 'Checking official portals & related sites...'
-                          : 'Thinking (2–3s)...'}
-                      </span>
-                    </span>
-                  )}
-                  {streaming && answerText && (
-                    <span className="inline-block ml-1 h-4 w-1.5 align-middle bg-current opacity-60 animate-pulse" />
-                  )}
-                </div>
-              )}
-
-              {!answerOutOfScope && validSources.length > 0 && (
-                <div className={`pt-3 border-t ${surface.border} space-y-1.5`}>
-                  <div className={`text-[11px] font-medium ${surface.textMuted}`}>
-                    Verified web citations
-                  </div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                    {validSources.map((src, idx) => (
-                      <a
-                        key={`${src.url}-${idx}`}
-                        href={src.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline max-w-[260px] truncate ${surface.textSecondary}`}
-                      >
-                        <span className="truncate">{src.title || src.url}</span>
-                        <ArrowUpRight className="h-3 w-3 shrink-0" />
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {!answerOutOfScope && answerPortals.length > 0 && (
-                <div className={`pt-3 border-t ${surface.border} space-y-1.5`}>
-                  <div className={`text-[11px] font-medium ${surface.textMuted}`}>
-                    Official central &amp; state board portals referenced
-                  </div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                    {answerPortals.map((portal) => {
-                      const safeUrl = safeExternalUrl(portal.url);
-                      if (!safeUrl) return null;
-                      return (
-                        <a
-                          key={`${portal.authority}-${portal.url}`}
-                          href={safeUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={`inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline max-w-[300px] truncate ${surface.textSecondary}`}
-                        >
-                          <span className="truncate">
-                            {portal.scope} · {portal.authority}
-                          </span>
-                          <ArrowUpRight className="h-3 w-3 shrink-0" />
-                        </a>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {!answerOutOfScope && !answerError && (
-                <div className={`pt-3 border-t ${surface.border} flex flex-wrap items-center gap-3`}>
+              <div className={`flex items-center justify-between gap-3 pb-3 border-b ${surface.border}`}>
+                <span className={`text-xs font-semibold ${surface.textPrimary}`}>
+                  Answers &amp; Follow-up Doubts ({Math.ceil(messages.length / 2)})
+                </span>
+                <div className="flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => onNavigate('agent')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium app-radius-sm accent-bg whitespace-nowrap shrink-0"
+                    onClick={() => onOpenChecker(domain)}
+                    className={`inline-flex items-center gap-1 text-xs font-medium accent-text hover:underline whitespace-nowrap shrink-0`}
                   >
-                    <span>Ask Follow-up in Full Chat</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenChecker(activeDomain)}
-                    className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 ${surface.panelMuted} ${surface.textPrimary}`}
-                  >
-                    <span>Audit My Data Against Standards</span>
+                    <span>Check Project Data</span>
                     <ArrowUpRight className="h-3.5 w-3.5" />
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleStop();
+                      onMessagesChange([]);
+                      setError(null);
+                    }}
+                    className={`inline-flex items-center gap-1 text-xs whitespace-nowrap shrink-0 transition-colors ${surface.textMutedHover}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Clear</span>
+                  </button>
                 </div>
-              )}
+              </div>
+
+              <div className="space-y-4 max-h-[520px] overflow-y-auto pr-1">
+                {messages.map((msg, idx) => {
+                  const isStreamingThis =
+                    streaming &&
+                    idx === messages.length - 1 &&
+                    msg.role === 'assistant' &&
+                    !msg.isError;
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <div
+                        className={`max-w-[92%] sm:max-w-[85%] p-4 app-radius-sm text-sm leading-relaxed ${
+                          msg.role === 'user'
+                            ? 'accent-bg'
+                            : msg.isError
+                              ? 'bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-200'
+                              : `${surface.panelMuted} ${surface.textPrimary}`
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-4 mb-1.5 text-[11px] opacity-80">
+                          <span className="font-medium">
+                            {TAB_CONFIG[msg.domain]?.label || 'All & Construction'} ·{' '}
+                            {msg.role === 'user'
+                              ? 'Your Doubt'
+                              : msg.isError
+                                ? 'Service Notice'
+                                : msg.outOfScope
+                                  ? 'Upcoming Topic'
+                                  : msg.mode === 'web'
+                                    ? 'Web-verified Answer'
+                                    : msg.cached
+                                      ? 'Instant Answer'
+                                      : 'Answer'}
+                          </span>
+                          <span className="tabular-nums">{msg.timestamp}</span>
+                        </div>
+                        <div className="whitespace-pre-wrap break-words">
+                          {msg.text ||
+                            (isStreamingThis ? (
+                              <span
+                                className={`inline-flex items-center gap-2 text-xs ${surface.textMuted}`}
+                              >
+                                <Loader2 className="h-3.5 w-3.5 animate-spin accent-text" />
+                                <span>
+                                  {useWebSearch
+                                    ? 'Checking official portals & building references...'
+                                    : 'Thinking (2–3s)...'}
+                                </span>
+                              </span>
+                            ) : null)}
+                          {isStreamingThis && msg.text && (
+                            <span className="inline-block ml-1 h-4 w-1.5 align-middle bg-current opacity-60 animate-pulse" />
+                          )}
+                        </div>
+                        {msg.role === 'assistant' &&
+                          !msg.isError &&
+                          !msg.outOfScope &&
+                          !msg.text.trim().startsWith('This box only answers') && (
+                            <>
+                              {renderSources(msg.sources)}
+                              {renderPortals(msg.officialPortals)}
+                            </>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div ref={threadEndRef} />
+              </div>
             </div>
           )}
         </div>
@@ -592,7 +733,7 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
               {brandName}
             </span>
             <span className="mx-2">·</span>
-            <span>Public Fire, Environment &amp; PCB NOC Advisory</span>
+            <span>Public Fire, Environment, PCB &amp; Building Construction Guide</span>
           </div>
           <a
             href="tel:9160870203"

@@ -1,8 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
-  ChevronDown,
-  ChevronUp,
   Droplets,
   Flame,
   Plus,
@@ -98,8 +96,6 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
   const [deptFilter, setDeptFilter] = useState<'all' | 'fire' | 'environment' | 'pcb'>('all');
   const [scopeFilter, setScopeFilter] = useState<string>('all'); // 'all' | 'central' | exact state name
   const [typeFilter, setTypeFilter] = useState<string>('all');
-  const [viewMode, setViewMode] = useState<'detailed' | 'brief'>('brief');
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [customOrders, setCustomOrders] = useState<StoredOrderEntry[]>(() => readCustomOrders());
 
   // Add custom GO form state
@@ -183,15 +179,6 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
     if (d === 'fire') return 'border-l-amber-500/70';
     if (d === 'environment') return 'border-l-emerald-500/70';
     return 'border-l-sky-500/70';
-  };
-
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
   };
 
   const resetForm = () => {
@@ -330,7 +317,7 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
 
       {/* Filters Toolbar */}
       <section className={`p-4 app-radius grid grid-cols-1 lg:grid-cols-12 gap-3 items-center ${surface.panel}`}>
-        <div className="lg:col-span-3 relative">
+        <div className="lg:col-span-4 relative">
           <Search className={`pointer-events-none absolute left-3 top-2.5 h-4 w-4 ${surface.textMuted}`} />
           <input
             type="text"
@@ -380,7 +367,7 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
           </select>
         </div>
 
-        <div className="lg:col-span-2 flex flex-wrap items-center gap-1">
+        <div className="lg:col-span-3 flex flex-wrap items-center lg:justify-end gap-1.5">
           {(
             [
               { id: 'all', label: 'All 3' },
@@ -393,34 +380,13 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
               key={item.id}
               type="button"
               onClick={() => setDeptFilter(item.id)}
-              className={`px-2 py-1.5 text-xs font-medium app-radius-sm transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1.5 text-xs font-medium app-radius-sm transition-colors whitespace-nowrap ${
                 deptFilter === item.id ? 'accent-bg' : `${surface.panelMuted} ${surface.textPrimary}`
               }`}
             >
               {item.label}
             </button>
           ))}
-        </div>
-
-        <div className="lg:col-span-2 flex items-center lg:justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={() => setViewMode('brief')}
-            className={`px-2.5 py-1.5 text-xs font-medium app-radius-sm transition-colors ${
-              viewMode === 'brief' ? 'accent-bg' : `${surface.panelMuted} ${surface.textPrimary}`
-            }`}
-          >
-            Brief
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('detailed')}
-            className={`px-2.5 py-1.5 text-xs font-medium app-radius-sm transition-colors ${
-              viewMode === 'detailed' ? 'accent-bg' : `${surface.panelMuted} ${surface.textPrimary}`
-            }`}
-          >
-            Detailed
-          </button>
         </div>
       </section>
 
@@ -549,7 +515,7 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
             </div>
 
             <div className="md:col-span-3 space-y-1">
-              <label className={`text-xs font-medium ${surface.textSecondary}`}>Brief Summary</label>
+              <label className={`text-xs font-medium ${surface.textSecondary}`}>Summary</label>
               <input
                 type="text"
                 value={formSummary}
@@ -637,7 +603,6 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
           {filteredOrders.map((order) => {
             const safeUrl = safeExternalUrl(order.url);
-            const showFull = viewMode === 'detailed' || expandedIds.has(order.id);
 
             return (
               <article
@@ -676,52 +641,30 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
                       {order.title}
                     </h2>
                     <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
-                      {showFull ? order.details : order.summary}
+                      {order.details}
                     </p>
                   </div>
 
-                  {viewMode === 'brief' && (
-                    <button
-                      type="button"
-                      onClick={() => toggleExpand(order.id)}
-                      className="inline-flex items-center gap-1 text-xs font-medium accent-text hover:underline"
-                    >
-                      {showFull ? (
-                        <>
-                          <ChevronUp className="h-3.5 w-3.5" />
-                          <span>Hide details</span>
-                        </>
-                      ) : (
-                        <>
-                          <ChevronDown className="h-3.5 w-3.5" />
-                          <span>Show full details</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-
-                  {showFull && (
-                    <div className={`pt-3 border-t ${surface.border} space-y-2.5 text-[11px] leading-relaxed`}>
-                      <div className={surface.textMuted}>
-                        <span className={`font-semibold ${surface.textPrimary}`}>Issuing Authority:</span>{' '}
-                        {order.authority}
-                      </div>
-                      {order.keyProvisions.length > 0 && (
-                        <div className="space-y-1">
-                          <div className={`font-semibold ${surface.textPrimary}`}>Key Provisions</div>
-                          <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
-                            {order.keyProvisions.map((p, idx) => (
-                              <li key={idx}>{p}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                      <div className={surface.textMuted}>
-                        <span className={`font-semibold ${surface.textPrimary}`}>Applies To:</span>{' '}
-                        {order.applicability}
-                      </div>
+                  <div className={`pt-3 border-t ${surface.border} space-y-2.5 text-[11px] leading-relaxed`}>
+                    <div className={surface.textMuted}>
+                      <span className={`font-semibold ${surface.textPrimary}`}>Issuing Authority:</span>{' '}
+                      {order.authority}
                     </div>
-                  )}
+                    {order.keyProvisions.length > 0 && (
+                      <div className="space-y-1">
+                        <div className={`font-semibold ${surface.textPrimary}`}>Key Provisions</div>
+                        <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
+                          {order.keyProvisions.map((p, idx) => (
+                            <li key={idx}>{p}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div className={surface.textMuted}>
+                      <span className={`font-semibold ${surface.textPrimary}`}>Applies To:</span>{' '}
+                      {order.applicability}
+                    </div>
+                  </div>
                 </div>
 
                 <div className={`flex flex-wrap items-center justify-between gap-2 pt-3 border-t ${surface.border}`}>

@@ -2,8 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
-  ChevronDown,
-  ChevronUp,
   Droplets,
   FileCheck2,
   Flame,
@@ -87,8 +85,6 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState<'all' | 'fire' | 'environment' | 'pcb'>('all');
-  const [viewMode, setViewMode] = useState<'detailed' | 'brief'>('detailed');
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [customPortals, setCustomPortals] = useState<StoredPortalEntry[]>(() => readCustomPortals());
 
   // Add separate state portal form state
@@ -157,15 +153,6 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
     if (d === 'fire') return 'border-l-amber-500/70';
     if (d === 'environment') return 'border-l-emerald-500/70';
     return 'border-l-sky-500/70';
-  };
-
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
   };
 
   const openAddForm = () => {
@@ -260,8 +247,8 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
             State Portals &amp; Standards Directory
           </h1>
           <p className={`text-sm ${surface.textSecondary}`}>
-            Complete brief and detailed portal information for every state and union territory.
-            Selecting a state shows strictly that state&apos;s data only.
+            Complete portal information for every state and union territory. Selecting a state
+            shows strictly that state&apos;s data only.
           </p>
         </div>
 
@@ -287,7 +274,7 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
 
       {/* Filters Toolbar */}
       <section className={`p-4 app-radius grid grid-cols-1 lg:grid-cols-12 gap-3 items-center ${surface.panel}`}>
-        <div className="lg:col-span-3 relative">
+        <div className="lg:col-span-4 relative">
           <Search className={`pointer-events-none absolute left-3 top-2.5 h-4 w-4 ${surface.textMuted}`} />
           <input
             type="text"
@@ -298,13 +285,12 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
           />
         </div>
 
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-5">
           <select
             value={selectedState}
             onChange={(e) => {
               onStateChange(e.target.value);
               setSearch('');
-              setExpandedIds(new Set());
             }}
             aria-label="Select state or region"
             className={`w-full px-3.5 py-2 text-sm app-radius-sm outline-none ${surface.input}`}
@@ -321,7 +307,7 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
           </select>
         </div>
 
-        <div className="lg:col-span-3 flex flex-wrap items-center gap-1.5">
+        <div className="lg:col-span-3 flex flex-wrap items-center lg:justify-end gap-1.5">
           {(
             [
               { id: 'all', label: 'All 3' },
@@ -341,27 +327,6 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
               {item.label}
             </button>
           ))}
-        </div>
-
-        <div className="lg:col-span-2 flex items-center lg:justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={() => setViewMode('brief')}
-            className={`px-2.5 py-1.5 text-xs font-medium app-radius-sm transition-colors whitespace-nowrap ${
-              viewMode === 'brief' ? 'accent-bg' : `${surface.panelMuted} ${surface.textPrimary}`
-            }`}
-          >
-            Brief
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('detailed')}
-            className={`px-2.5 py-1.5 text-xs font-medium app-radius-sm transition-colors whitespace-nowrap ${
-              viewMode === 'detailed' ? 'accent-bg' : `${surface.panelMuted} ${surface.textPrimary}`
-            }`}
-          >
-            Detailed
-          </button>
         </div>
       </section>
 
@@ -464,12 +429,12 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
             </div>
 
             <div className="md:col-span-2 space-y-1">
-              <label className={`text-xs font-medium ${surface.textSecondary}`}>Brief Summary</label>
+              <label className={`text-xs font-medium ${surface.textSecondary}`}>Short Summary</label>
               <input
                 type="text"
                 value={formSummary}
                 onChange={(e) => setFormSummary(e.target.value)}
-                placeholder="Short 1-line overview for Brief view"
+                placeholder="Short 1-line overview of this portal"
                 className={`w-full px-3 py-2 text-sm app-radius-sm outline-none ${surface.input}`}
               />
             </div>
@@ -563,8 +528,7 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
             Showing only: {selectedState}
           </div>
           <p className={`text-xs ${surface.textMuted}`}>
-            {filteredPortals.length} portal{filteredPortals.length === 1 ? '' : 's'} matched ·{' '}
-            {viewMode === 'detailed' ? 'Full detailed view' : 'Brief summary view'} · Other states excluded
+            {filteredPortals.length} portal{filteredPortals.length === 1 ? '' : 's'} matched · Other states excluded
           </p>
         </div>
         <button
@@ -588,15 +552,10 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
           No portals matched your search inside {selectedState}. Clear the search box or switch the department filter.
         </div>
       ) : (
-        <div
-          className={`grid grid-cols-1 gap-4 items-stretch ${
-            viewMode === 'brief' ? 'md:grid-cols-2 lg:grid-cols-3' : 'lg:grid-cols-3'
-          }`}
-        >
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
           {filteredPortals.map((portal) => {
             const safePrimary = safeExternalUrl(portal.url);
             const safeSecondary = portal.secondaryUrl ? safeExternalUrl(portal.secondaryUrl) : null;
-            const showFull = viewMode === 'detailed' || expandedIds.has(portal.id);
 
             return (
               <article
@@ -634,94 +593,71 @@ export const StatePortalsView: React.FC<StatePortalsViewProps> = ({
                       {portal.authority}
                     </h3>
                     <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
-                      {showFull ? portal.description : portal.summary}
+                      {portal.description}
                     </p>
                   </div>
 
-                  {/* Brief toggle button when in Brief mode */}
-                  {viewMode === 'brief' && (
-                    <button
-                      type="button"
-                      onClick={() => toggleExpand(portal.id)}
-                      className="inline-flex items-center gap-1 text-xs font-medium accent-text hover:underline"
-                    >
-                      {showFull ? (
-                        <>
-                          <ChevronUp className="h-3.5 w-3.5" />
-                          <span>Hide full details</span>
-                        </>
-                      ) : (
-                        <>
-                          <ChevronDown className="h-3.5 w-3.5" />
-                          <span>Show full details</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-
-                  {/* Full Detailed Breakdown */}
-                  {showFull && (
-                    <div className={`pt-3 border-t ${surface.border} space-y-3 text-[11px] leading-relaxed`}>
-                      {portal.keyServices.length > 0 && (
-                        <div className="space-y-1">
-                          <div className={`inline-flex items-center gap-1.5 font-semibold ${surface.textPrimary}`}>
-                            <ListChecks className="h-3.5 w-3.5 accent-text shrink-0" />
-                            <span>Key Clearances &amp; Services</span>
-                          </div>
-                          <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
-                            {portal.keyServices.map((item, idx) => (
-                              <li key={idx}>{item}</li>
-                            ))}
-                          </ul>
+                  {/* Full Portal Breakdown */}
+                  <div className={`pt-3 border-t ${surface.border} space-y-3 text-[11px] leading-relaxed`}>
+                    {portal.keyServices.length > 0 && (
+                      <div className="space-y-1">
+                        <div className={`inline-flex items-center gap-1.5 font-semibold ${surface.textPrimary}`}>
+                          <ListChecks className="h-3.5 w-3.5 accent-text shrink-0" />
+                          <span>Key Clearances &amp; Services</span>
                         </div>
-                      )}
-
-                      {portal.applicableNorms.length > 0 && (
-                        <div className="space-y-1">
-                          <div className={`font-semibold ${surface.textPrimary}`}>
-                            Applicable Acts &amp; Standards
-                          </div>
-                          <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
-                            {portal.applicableNorms.map((item, idx) => (
-                              <li key={idx}>{item}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {portal.filingProcess.length > 0 && (
-                        <div className="space-y-1">
-                          <div className={`font-semibold ${surface.textPrimary}`}>
-                            Filing Steps
-                          </div>
-                          <ol className={`list-decimal pl-4 space-y-0.5 ${surface.textSecondary}`}>
-                            {portal.filingProcess.map((item, idx) => (
-                              <li key={idx}>{item}</li>
-                            ))}
-                          </ol>
-                        </div>
-                      )}
-
-                      {portal.requiredDocuments.length > 0 && (
-                        <div className="space-y-1">
-                          <div className={`inline-flex items-center gap-1.5 font-semibold ${surface.textPrimary}`}>
-                            <FileCheck2 className="h-3.5 w-3.5 accent-text shrink-0" />
-                            <span>Required Documents</span>
-                          </div>
-                          <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
-                            {portal.requiredDocuments.map((item, idx) => (
-                              <li key={idx}>{item}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      <div className={`pt-2 border-t ${surface.border} ${surface.textMuted}`}>
-                        <span className={`font-semibold ${surface.textPrimary}`}>Validity &amp; Renewal:</span>{' '}
-                        {portal.renewalCycle}
+                        <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
+                          {portal.keyServices.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
                       </div>
+                    )}
+
+                    {portal.applicableNorms.length > 0 && (
+                      <div className="space-y-1">
+                        <div className={`font-semibold ${surface.textPrimary}`}>
+                          Applicable Acts &amp; Standards
+                        </div>
+                        <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
+                          {portal.applicableNorms.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {portal.filingProcess.length > 0 && (
+                      <div className="space-y-1">
+                        <div className={`font-semibold ${surface.textPrimary}`}>
+                          Filing Steps
+                        </div>
+                        <ol className={`list-decimal pl-4 space-y-0.5 ${surface.textSecondary}`}>
+                          {portal.filingProcess.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+
+                    {portal.requiredDocuments.length > 0 && (
+                      <div className="space-y-1">
+                        <div className={`inline-flex items-center gap-1.5 font-semibold ${surface.textPrimary}`}>
+                          <FileCheck2 className="h-3.5 w-3.5 accent-text shrink-0" />
+                          <span>Required Documents</span>
+                        </div>
+                        <ul className={`list-disc pl-4 space-y-0.5 ${surface.textSecondary}`}>
+                          {portal.requiredDocuments.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className={`pt-2 border-t ${surface.border} ${surface.textMuted}`}>
+                      <span className={`font-semibold ${surface.textPrimary}`}>Validity &amp; Renewal:</span>{' '}
+                      {portal.renewalCycle}
                     </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* Footer Links */}

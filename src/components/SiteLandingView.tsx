@@ -2,12 +2,14 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
+  Droplets,
+  Flame,
   Globe,
   Loader2,
   Phone,
   Send,
-  SlidersHorizontal,
   Square,
+  Trees,
   Zap,
 } from 'lucide-react';
 import { INDIA_STATES, LANGUAGE_OPTIONS } from '../data/states';
@@ -543,199 +545,43 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
         </div>
       </section>
 
-      {/* 2. Clear 4-Column Highlights Strip */}
-      <section className={`grid grid-cols-2 lg:grid-cols-4 gap-6 p-6 app-radius ${surface.panel}`}>
-        <div className="space-y-1">
-          <div className={`font-display text-2xl font-semibold tabular-nums ${surface.textPrimary}`}>
-            Instant
+      {/* 2. Brief Introductions to the Three Departments */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
+        <article className={`p-6 app-radius border-l-2 border-l-amber-500/70 space-y-2.5 ${surface.panel}`}>
+          <div className={`flex items-center gap-2 text-xs font-semibold ${surface.textPrimary}`}>
+            <Flame className="h-4 w-4 text-amber-500 shrink-0" />
+            <span>Fire Safety &amp; Fire NOC</span>
           </div>
-          <p className={`text-xs leading-relaxed ${surface.textMuted}`}>
-            Streaming quick answers right on home
+          <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
+            Covers building fire prevention and life safety clearances under NBC Part 4 and state
+            fire acts—including Provisional and Final Fire NOCs, exits, staircases, setbacks,
+            hydrants, sprinklers, alarms, and fire water reserves.
           </p>
-        </div>
-        <div className="space-y-1">
-          <div className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
-            Unlimited
+        </article>
+
+        <article className={`p-6 app-radius border-l-2 border-l-emerald-500/70 space-y-2.5 ${surface.panel}`}>
+          <div className={`flex items-center gap-2 text-xs font-semibold ${surface.textPrimary}`}>
+            <Trees className="h-4 w-4 text-emerald-500 shrink-0" />
+            <span>Environment Clearance</span>
           </div>
-          <p className={`text-xs leading-relaxed ${surface.textMuted}`}>
-            Free public chat with no message cap
+          <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
+            Covers MoEFCC, SEIAA, and PARIVESH Environmental Clearance norms under EPA 1986 and
+            EIA Notification 2006—including Category A/B screening, green belt ratios, rainwater
+            harvesting, STP planning, and solid waste management.
           </p>
-        </div>
-        <div className="space-y-1">
-          <div className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
-            Data Audit
+        </article>
+
+        <article className={`p-6 app-radius border-l-2 border-l-sky-500/70 space-y-2.5 ${surface.panel}`}>
+          <div className={`flex items-center gap-2 text-xs font-semibold ${surface.textPrimary}`}>
+            <Droplets className="h-4 w-4 text-sky-500 shrink-0" />
+            <span>Pollution Control Board (PCB)</span>
           </div>
-          <p className={`text-xs leading-relaxed ${surface.textMuted}`}>
-            Flags flaws &amp; suggests exact fixes
+          <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
+            Covers CPCB and State PCB / PCC regulations under the Water and Air Acts—including
+            Red, Orange, Green, and White categorization, Consent to Establish/Operate (CTE/CTO),
+            effluent and stack emission limits, noise, and waste rules.
           </p>
-        </div>
-        <div className="space-y-1">
-          <div className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
-            All India
-          </div>
-          <p className={`text-xs leading-relaxed ${surface.textMuted}`}>
-            State portals &amp; national baseline norms
-          </p>
-        </div>
-      </section>
-
-      {/* 3. Three Regulatory Areas Covered */}
-      <section className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className={`font-display text-2xl sm:text-3xl font-semibold tracking-tight ${surface.textPrimary}`}>
-              Three Regulatory Areas Covered
-            </h2>
-            <p className={`text-sm ${surface.textSecondary}`}>
-              Answers draw from official boards and trusted topic-related sites. Other topics show &ldquo;Coming soon&rdquo;.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('portals')}
-            className={`text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${surface.textMutedHover}`}
-          >
-            <span>Browse state portals</span>
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-          <article className={`lg:col-span-2 p-7 app-radius flex flex-col justify-between gap-6 ${surface.panel}`}>
-            <div className="space-y-3">
-              <div className={`text-xs font-medium ${surface.textMuted}`}>
-                01. Fire Safety &amp; Fire Department NOC
-              </div>
-              <h3 className={`font-display text-2xl font-semibold tracking-tight ${surface.textPrimary}`}>
-                Verify building fire safety specs before submission
-              </h3>
-              <p className={`text-sm leading-relaxed max-w-xl ${surface.textSecondary}`}>
-                Compare building height, setbacks, staircase widths, exit travel distances,
-                underground and terrace fire water tanks, hydrants, pumps, and automatic
-                sprinklers against National Building Code Part 4 and state fire service rules.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => onOpenChecker('fire')}
-                className="px-4 py-2 text-xs font-medium app-radius-sm accent-bg whitespace-nowrap shrink-0"
-              >
-                Check Fire Data
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onAskFromLanding(
-                    'What are the key NBC Part 4 requirements and documents needed for a Fire NOC?',
-                    'fire'
-                  )
-                }
-                className={`px-4 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 ${surface.panelMuted} ${surface.textPrimary}`}
-              >
-                Ask Fire NOC Rules
-              </button>
-            </div>
-          </article>
-
-          <article className={`lg:col-span-1 p-7 app-radius flex flex-col justify-between gap-6 ${surface.panel}`}>
-            <div className="space-y-3">
-              <div className={`text-xs font-medium ${surface.textMuted}`}>
-                02. Environment Clearance
-              </div>
-              <h3 className={`font-display text-xl font-semibold tracking-tight ${surface.textPrimary}`}>
-                Screen EIA norms &amp; green compliance
-              </h3>
-              <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
-                Review Category A/B screening thresholds, green belt percentage, STP sizing,
-                rainwater harvesting pits, and solid waste plans for MoEFCC / SEIAA filing.
-              </p>
-            </div>
-            <div className="flex items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => onOpenChecker('environment')}
-                className={`px-4 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 ${surface.panelMuted} ${surface.textPrimary}`}
-              >
-                Check Environment Data
-              </button>
-            </div>
-          </article>
-
-          <article className={`lg:col-span-3 p-7 app-radius grid grid-cols-1 lg:grid-cols-12 gap-6 items-center ${surface.panel}`}>
-            <div className="lg:col-span-7 space-y-3">
-              <div className={`text-xs font-medium ${surface.textMuted}`}>
-                03. Pollution Control Board (PCB) NOC
-              </div>
-              <h3 className={`font-display text-2xl font-semibold tracking-tight ${surface.textPrimary}`}>
-                Check CTE / CTO category, effluent &amp; emission limits
-              </h3>
-              <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
-                Validate Red, Orange, Green, or White industry classification, wastewater
-                parameters (pH, BOD, COD, TSS, oil &amp; grease), ETP / ZLD readiness, stack
-                height, DG acoustic enclosures, and hazardous waste handling norms before filing
-                with CPCB or your State Pollution Control Board.
-              </p>
-            </div>
-            <div className={`lg:col-span-5 flex flex-col gap-3 lg:pl-6 lg:border-l ${surface.border}`}>
-              <div className={`text-xs leading-relaxed ${surface.textMuted}`}>
-                pH, BOD, COD &amp; TSS discharge checks · Stack height &amp; PM/SO2/NOx norms ·
-                Hazardous &amp; e-waste records
-              </div>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => onOpenChecker('pcb')}
-                  className="px-4 py-2 text-xs font-medium app-radius-sm accent-bg whitespace-nowrap shrink-0"
-                >
-                  Check PCB Data
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAskFromLanding(
-                      'How do I check whether my unit falls under Red, Orange, Green, or White category for PCB CTE/CTO?',
-                      'pcb'
-                    )
-                  }
-                  className={`px-4 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 ${surface.panelMuted} ${surface.textPrimary}`}
-                >
-                  Ask PCB Categories
-                </button>
-              </div>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      {/* 4. Compact Tools Row */}
-      <section className={`p-7 app-radius flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${surface.panel}`}>
-        <div className="space-y-1">
-          <h2 className={`font-display text-xl font-semibold tracking-tight ${surface.textPrimary}`}>
-            Have full client or building specs to check?
-          </h2>
-          <p className={`text-sm ${surface.textSecondary}`}>
-            Upload a PDF/image or paste measurements in Data Checker for a full compliance audit and fix list.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={() => onOpenChecker('all')}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg whitespace-nowrap shrink-0"
-          >
-            <span>Open Data Checker</span>
-            <ArrowRight className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenCustomizer}
-            className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 transition-colors ${surface.panelMuted} ${surface.textPrimary}`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>Customize Look</span>
-          </button>
-        </div>
+        </article>
       </section>
 
       {/* Quiet Website Footer Mirror */}

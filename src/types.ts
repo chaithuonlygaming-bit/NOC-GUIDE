@@ -14,6 +14,7 @@ export type ActiveTab =
   | 'agent'
   | 'checker'
   | 'portals'
+  | 'orders'
   | 'home'
   | 'background'
   | 'interface'

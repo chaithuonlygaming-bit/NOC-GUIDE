@@ -30,6 +30,9 @@ const NocAgentView = lazy(() =>
 const StatePortalsView = lazy(() =>
   import('./components/StatePortalsView').then((m) => ({ default: m.StatePortalsView }))
 );
+const GovtOrdersView = lazy(() =>
+  import('./components/GovtOrdersView').then((m) => ({ default: m.GovtOrdersView }))
+);
 import { INDIA_STATES } from './data/states';
 import {
   ActiveTab,
@@ -229,6 +232,7 @@ export default function App() {
     { id: 'agent', label: 'NOC Agent' },
     { id: 'checker', label: 'Data Checker' },
     { id: 'portals', label: 'State Portals' },
+    { id: 'orders', label: 'Govt Orders' },
   ];
 
   const handleGoToChecker = (domain?: NocDomain, state?: string) => {
@@ -386,6 +390,15 @@ export default function App() {
                 onStateChange={setSelectedState}
                 onAskAboutState={handleAskFromLanding}
                 onCheckForState={handleGoToChecker}
+              />
+            )}
+
+            {activeTab === 'orders' && (
+              <GovtOrdersView
+                config={config}
+                selectedState={selectedState}
+                onStateChange={setSelectedState}
+                onAskAboutOrder={handleAskFromLanding}
               />
             )}
 

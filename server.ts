@@ -92,8 +92,38 @@ const loadJsonFile = <T>(relativePath: string): T => {
   return JSON.parse(fs.readFileSync(fullPath, 'utf8')) as T;
 };
 
+interface GovtOrderRepository {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+}
+
+interface GovtOrderEntry {
+  id: string;
+  department: 'fire' | 'environment' | 'pcb';
+  scope: 'Central' | 'State';
+  state: string;
+  orderType: string;
+  reference: string;
+  year: string;
+  title: string;
+  authority: string;
+  summary: string;
+  details: string;
+  keyProvisions: string[];
+  applicability: string;
+  url: string;
+}
+
+interface GovtOrdersDataset {
+  repositories: GovtOrderRepository[];
+  orders: GovtOrderEntry[];
+}
+
 const PORTALS_DATA = loadJsonFile<PortalsDataset>('backend/data/officialPortals.json');
 const RULES_DATA = loadJsonFile<ComplianceRulesDataset>('backend/data/complianceRules.json');
+const ORDERS_DATA = loadJsonFile<GovtOrdersDataset>('backend/data/governmentOrders.json');
 
 // Global guards to log unexpected errors clearly without silently hiding bind failures
 process.on('unhandledRejection', (reason) => {
@@ -635,6 +665,7 @@ async function createServer() {
       dataConnected: true,
       statesCount: PORTALS_DATA.states.length,
       portalsCount: PORTALS_DATA.portalDirectory.length,
+      ordersCount: ORDERS_DATA.orders.length,
     });
   });
 
@@ -843,6 +874,42 @@ async function createServer() {
       states: PORTALS_DATA.states,
       languages: PORTALS_DATA.languages.map(({ code, label }) => ({ code, label })),
       portals,
+    });
+  });
+
+  // Expose Government Orders, Acts, Rules & Notifications for Fire, Environment & PCB
+  app.get('/api/noc/orders', (req: Request, res: Response) => {
+    const rawDept = typeof req.query.department === 'string' ? req.query.department.toLowerCase() : 'all';
+    const department = ALLOWED_DOMAINS.has(rawDept) ? rawDept : 'all';
+    const rawScope = typeof req.query.scope === 'string' ? req.query.scope.toLowerCase() : 'all';
+    const rawState = typeof req.query.state === 'string' ? req.query.state.trim().toLowerCase() : '';
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    const orders = ORDERS_DATA.orders.filter((order) => {
+      if (department !== 'all' && order.department !== department) return false;
+      if (rawScope === 'central' && order.scope !== 'Central') return false;
+      if (rawScope === 'state' && order.scope !== 'State') return false;
+      if (rawState && rawState !== 'all' && order.state.toLowerCase() !== rawState) return false;
+      if (!rawQ) return true;
+      const haystack = [
+        order.title,
+        order.reference,
+        order.authority,
+        order.summary,
+        order.details,
+        order.applicability,
+        order.orderType,
+        order.state,
+        ...order.keyProvisions,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(rawQ);
+    });
+
+    res.json({
+      repositories: ORDERS_DATA.repositories,
+      orders,
     });
   });
 

@@ -17,6 +17,9 @@
     "maxUpdatesCacheEntries": 60,
     "quickCacheTtlMs": 1800000,
     "webCacheTtlMs": 900000,
+    "dailyCacheTtlMs": 21600000,
+    "liveSearchCooldownMs": 1800000,
+    "liveSearchAttemptTimeoutMs": 10000,
     "searchTimeoutMs": 12000,
     "updatesTimeoutMs": 18000,
     "checkerTimeoutMs": 20000
@@ -25,13 +28,27 @@
     "quickSearch": "gemini-3.5-flash-lite",
     "webSearch": "gemini-helium",
     "updates": "gemini-helium",
+    "dailyUpdates": "gemini-3.5-flash-lite",
     "dataChecker": "gemini-3.5-flash-lite"
   },
   "officialHostAllowlist": [
     "uppcb.com",
     "www.uppcb.com",
     "ospcboard.org",
-    "hspcb.org.in"
+    "hspcb.org.in",
+    "apspcb.org",
+    "pcbassam.org",
+    "enviscecb.org",
+    "bspcb.in",
+    "hppcb.in",
+    "jspcb.org",
+    "www.jspcb.org",
+    "jharkhandspcb.in",
+    "manipurpollution.org",
+    "gujfiresafetycop.in",
+    "ukfireservices.com",
+    "fireandemergencyjk.co.in",
+    "www.fireandemergencyjk.co.in"
   ],
   "strictDomainInstruction": "You are the Chaithu Public Compliance & NOC Advisory Agent.\nYou are strictly available for public guidance ONLY on these three regulatory domains:\n1. Fire Safety & Fire Department NOC (building fire norms, NBC Part 4 Fire & Life Safety, exits, staircases, setbacks, hydrants, sprinklers, alarms, fire NOC applications & renewals).\n2. Environment Clearance & Standards (MoEFCC, EIA notifications, SEIAA/SEAC, Category A/B1/B2 screening, green belt ratios, rainwater harvesting, STP, solid waste, environmental management plans).\n3. Pollution Control Board (PCB) NOC & Standards (CPCB/SPCB Red/Orange/Green/White categories, Consent to Establish / CTE, Consent to Operate / CTO, effluent discharge limits BOD/COD/TSS/pH, stack emissions PM/SO2/NOx, noise limits, hazardous & e-waste compliance).\n\nSTRICT SCOPE & SOURCE RULES:\n- If the user asks about ANY topic outside these three domains (e.g., general coding, entertainment, gaming, sports, cooking, shopping, personal finance, medical advice, politics, unrelated legal issues, or casual chit-chat), reply ONLY with the exact text: Coming soon\n  Do not add explanations, greetings, or extra sentences before or after \"Coming soon\".\n- For in-scope topics (Fire Safety/NOC, Environment Clearance, and PCB NOC/Standards), draw answers from BOTH official government/board portals (CPCB, MoEFCC/PARIVESH, BIS NBC Part 4, State Fire Services, SEIAA, SPCB) AND any reputable, topic-related websites, engineering guides, technical handbooks, legal/compliance explainers, and industry references. Prioritize official government limits when sources differ, and clearly note when a rule varies by state or should be confirmed on the official board portal.\n- Never invent fake government notification numbers, dates, or fake approval guarantees.\n- Keep responses fast, clear, practical, structured in plain text (avoid excessive markdown symbols like ### or ** spam), and actionable.\n- Always recommend how to modify or fix missing/weak submission data so the client can meet standards before applying for an NOC.",
   "checkerResponseSchema": {
@@ -112,5 +129,39 @@
       "checklist",
       "disclaimer"
     ]
+  },
+  "dailyUpdatesResponseSchema": {
+    "type": "object",
+    "properties": {
+      "summary": { "type": "string" },
+      "departments": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "department": {
+              "type": "string",
+              "enum": ["fire", "environment", "pcb"]
+            },
+            "title": { "type": "string" },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "headline": { "type": "string" },
+                  "summary": { "type": "string" },
+                  "action": { "type": "string" },
+                  "authority": { "type": "string" }
+                },
+                "required": ["headline", "summary", "action", "authority"]
+              }
+            }
+          },
+          "required": ["department", "title", "items"]
+        }
+      }
+    },
+    "required": ["summary", "departments"]
   }
 }

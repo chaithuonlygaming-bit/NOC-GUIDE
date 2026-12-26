@@ -52,11 +52,31 @@ export interface NocChatMessage {
   cached?: boolean;
 }
 
+export interface DailyUpdateItem {
+  headline: string;
+  summary: string;
+  action: string;
+  authority: string;
+}
+
+export interface DailyDepartmentUpdate {
+  department: 'fire' | 'environment' | 'pcb';
+  title: string;
+  items: DailyUpdateItem[];
+}
+
 export interface NocUpdatesState {
   briefing: string;
+  summary?: string;
+  departments?: DailyDepartmentUpdate[];
   sources: GroundedSource[];
   officialPortals?: OfficialPortalRef[];
   domain: NocDomain;
+  jurisdiction?: string;
+  dateKey?: string;
+  dateLabel?: string;
+  mode?: 'live-web' | 'advisory';
+  cached?: boolean;
   fetchedAt: string;
 }
 

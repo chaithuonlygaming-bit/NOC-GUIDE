@@ -25,9 +25,18 @@ interface DirectoryPortalEntry {
   state: string;
   authority: string;
   department: 'fire' | 'environment' | 'pcb';
-  description: string;
-  url: string;
   categoryHint: string;
+  portalMode?: string;
+  summary?: string;
+  description: string;
+  keyServices?: string[];
+  applicableNorms?: string[];
+  filingProcess?: string[];
+  requiredDocuments?: string[];
+  renewalCycle?: string;
+  url: string;
+  secondaryUrl?: string;
+  secondaryLabel?: string;
 }
 
 interface LanguageDataEntry {
@@ -58,6 +67,9 @@ interface ComplianceRulesDataset {
     maxUpdatesCacheEntries: number;
     quickCacheTtlMs: number;
     webCacheTtlMs: number;
+    dailyCacheTtlMs: number;
+    liveSearchCooldownMs: number;
+    liveSearchAttemptTimeoutMs: number;
     searchTimeoutMs: number;
     updatesTimeoutMs: number;
     checkerTimeoutMs: number;
@@ -66,11 +78,13 @@ interface ComplianceRulesDataset {
     quickSearch: string;
     webSearch: string;
     updates: string;
+    dailyUpdates: string;
     dataChecker: string;
   };
   officialHostAllowlist: string[];
   strictDomainInstruction: string;
   checkerResponseSchema: Record<string, unknown>;
+  dailyUpdatesResponseSchema: Record<string, unknown>;
 }
 
 const loadJsonFile = <T>(relativePath: string): T => {
@@ -127,6 +141,9 @@ const {
   maxUpdatesCacheEntries: MAX_UPDATES_CACHE_ENTRIES,
   quickCacheTtlMs: QUICK_CACHE_TTL_MS,
   webCacheTtlMs: WEB_CACHE_TTL_MS,
+  dailyCacheTtlMs: DAILY_CACHE_TTL_MS,
+  liveSearchCooldownMs: LIVE_SEARCH_COOLDOWN_MS,
+  liveSearchAttemptTimeoutMs: LIVE_SEARCH_ATTEMPT_TIMEOUT_MS,
   searchTimeoutMs: SEARCH_TIMEOUT_MS,
   updatesTimeoutMs: UPDATES_TIMEOUT_MS,
   checkerTimeoutMs: CHECKER_TIMEOUT_MS,
@@ -176,6 +193,129 @@ async function callWithRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
 
 const STRICT_DOMAIN_INSTRUCTION = RULES_DATA.strictDomainInstruction;
 const CHECKER_RESPONSE_SCHEMA = RULES_DATA.checkerResponseSchema;
+const DAILY_UPDATES_RESPONSE_SCHEMA = RULES_DATA.dailyUpdatesResponseSchema;
+
+interface DailyUpdateItem {
+  headline: string;
+  summary: string;
+  action: string;
+  authority: string;
+}
+
+interface DailyDepartmentUpdate {
+  department: 'fire' | 'environment' | 'pcb';
+  title: string;
+  items: DailyUpdateItem[];
+}
+
+const DEPARTMENT_ORDER: Array<'fire' | 'environment' | 'pcb'> = ['fire', 'environment', 'pcb'];
+const DEPARTMENT_TITLES: Record<'fire' | 'environment' | 'pcb', string> = {
+  fire: 'Fire Safety & Fire NOC',
+  environment: 'Environment Clearance',
+  pcb: 'Pollution Control Board (PCB)',
+};
+
+function getTodayIstDate(): { dateKey: string; dateLabel: string } {
+  const now = new Date();
+  const dateKey = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const dateLabel = now.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  return { dateKey, dateLabel };
+}
+
+function normalizeDailyUpdates(raw: Record<string, unknown>): {
+  summary: string;
+  departments: DailyDepartmentUpdate[];
+} {
+  const summary =
+    typeof raw.summary === 'string' && raw.summary.trim()
+      ? raw.summary.trim().slice(0, 500)
+      : 'Daily compliance priorities across Fire Safety & Fire NOC, Environment Clearance, and Pollution Control Board (PCB).';
+
+  const rawDepts = Array.isArray(raw.departments) ? raw.departments : [];
+  const byDept = new Map<'fire' | 'environment' | 'pcb', DailyDepartmentUpdate>();
+
+  for (const entry of rawDepts) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const deptKey = typeof obj.department === 'string' ? obj.department.toLowerCase() : '';
+    if (deptKey !== 'fire' && deptKey !== 'environment' && deptKey !== 'pcb') continue;
+    const itemsRaw = Array.isArray(obj.items) ? obj.items : [];
+    const items: DailyUpdateItem[] = [];
+    for (const item of itemsRaw.slice(0, 3)) {
+      if (!item || typeof item !== 'object') continue;
+      const it = item as Record<string, unknown>;
+      const headline = typeof it.headline === 'string' ? it.headline.trim().slice(0, 140) : '';
+      const itemSummary = typeof it.summary === 'string' ? it.summary.trim().slice(0, 360) : '';
+      const action = typeof it.action === 'string' ? it.action.trim().slice(0, 260) : '';
+      const authority =
+        typeof it.authority === 'string' && it.authority.trim()
+          ? it.authority.trim().slice(0, 120)
+          : DEPARTMENT_TITLES[deptKey];
+      if (!headline || !itemSummary) continue;
+      items.push({
+        headline,
+        summary: itemSummary,
+        action: action || 'Verify against the official department portal before filing.',
+        authority,
+      });
+    }
+    if (items.length > 0 && !byDept.has(deptKey)) {
+      byDept.set(deptKey, {
+        department: deptKey,
+        title: DEPARTMENT_TITLES[deptKey],
+        items,
+      });
+    }
+  }
+
+  const fallbackByDept: Record<'fire' | 'environment' | 'pcb', DailyUpdateItem> = {
+    fire: {
+      headline: 'Pre-filing NBC Part 4 & access check',
+      summary: 'Confirm staircase widths, exit travel distances, setbacks, fire water tank capacity, and hydrant/sprinkler layout match current state fire rules.',
+      action: 'Cross-check drawings against your State Fire Services portal checklist before submission.',
+      authority: 'State Fire Services / NBC Part 4',
+    },
+    environment: {
+      headline: 'PARIVESH screening & EMP verification',
+      summary: 'Review project category thresholds (Category A/B1/B2), green belt coverage, rainwater harvesting, STP sizing, and solid waste plans.',
+      action: 'Verify current screening forms and EC conditions on the MoEFCC PARIVESH portal.',
+      authority: 'MoEFCC / SEIAA / PARIVESH',
+    },
+    pcb: {
+      headline: 'CTE/CTO category & emission limit review',
+      summary: 'Confirm Red/Orange/Green/White industry classification plus applicable BOD, COD, TSS, pH, stack PM/SO2/NOx, and hazardous waste norms.',
+      action: 'Check your State Pollution Control Board portal for active consent renewal and monitoring norms.',
+      authority: 'CPCB / State PCB',
+    },
+  };
+
+  const departments: DailyDepartmentUpdate[] = DEPARTMENT_ORDER.map((deptKey) => {
+    const found = byDept.get(deptKey);
+    if (found) return found;
+    return {
+      department: deptKey,
+      title: DEPARTMENT_TITLES[deptKey],
+      items: [fallbackByDept[deptKey]],
+    };
+  });
+
+  return { summary, departments };
+}
+
+function buildDailyBriefingText(summary: string, departments: DailyDepartmentUpdate[]): string {
+  const sections = departments.map((dept) => {
+    const lines = dept.items.map(
+      (item) => `- ${item.headline}: ${item.summary} Action: ${item.action} (${item.authority})`
+    );
+    return `${dept.title}\n${lines.join('\n')}`;
+  });
+  return [summary, ...sections].join('\n\n');
+}
 
 function sanitizeHttpUrl(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
@@ -583,14 +723,21 @@ async function createServer() {
   }
   interface CachedUpdate {
     briefing: string;
-    sources: Array<{ url: string; title: string }>;
+    summary: string;
+    departments: DailyDepartmentUpdate[];
+    sources: Array<{ url: string; title: string; isOfficial?: boolean }>;
     domain: string;
+    jurisdiction: string;
+    dateKey: string;
+    dateLabel: string;
+    mode: 'live-web' | 'advisory';
     fetchedAt: string;
     expiresAt: number;
   }
 
   const answerCache = new Map<string, CachedAnswer>();
   const updatesCache = new Map<string, CachedUpdate>();
+  let liveSearchCooldownUntil = 0;
 
   const getCachedAnswer = (key: string): CachedAnswer | null => {
     const entry = answerCache.get(key);
@@ -621,7 +768,7 @@ async function createServer() {
   };
 
   const setCachedUpdate = (key: string, value: CachedUpdate): void => {
-    if (updatesCache.size >= 60) {
+    if (updatesCache.size >= MAX_UPDATES_CACHE_ENTRIES) {
       const oldestKey = updatesCache.keys().next().value;
       if (oldestKey) updatesCache.delete(oldestKey);
     }
@@ -1079,82 +1226,174 @@ async function createServer() {
     )
   );
 
-  // 2. Live Government Regulatory Updates for Fire, Environment, and PCB (with 15-min TTL cache)
-  app.post('/api/noc/updates', async (req: Request, res: Response) => {
+  // 2. Daily Regulatory Standards & Updates for ALL THREE Departments (Fire, Environment, PCB)
+  const handleDailyUpdates = async (rawBody: Record<string, unknown>, res: Response) => {
     try {
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const rawDomain = typeof body.domain === 'string' ? body.domain.toLowerCase() : 'all';
-      const domain = ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all';
       const jurisdiction =
-        typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
-          ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
+        typeof rawBody.jurisdiction === 'string' && rawBody.jurisdiction.trim()
+          ? rawBody.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
           : 'India (National Baseline)';
-      const language = typeof body.language === 'string' ? body.language.toLowerCase() : 'en';
-      const cacheKey = `${domain}|${jurisdiction.toLowerCase()}|${language}`;
+      const language = typeof rawBody.language === 'string' ? rawBody.language.toLowerCase() : 'en';
+      const forceRefresh =
+        rawBody.forceRefresh === true || rawBody.forceRefresh === 'true' || rawBody.forceRefresh === '1';
 
-      const officialPortals = resolveOfficialPortals(jurisdiction, domain);
+      const { dateKey, dateLabel } = getTodayIstDate();
+      const cacheKey = `daily|${dateKey}|${jurisdiction.toLowerCase()}|${language}`;
+      const officialPortals = resolveOfficialPortals(jurisdiction, 'all');
 
-      const cached = getCachedUpdate(cacheKey);
-      if (cached) {
-        res.json({
-          briefing: cached.briefing,
-          sources: cached.sources,
-          officialPortals,
-          domain: cached.domain,
-          fetchedAt: cached.fetchedAt,
-          cached: true,
-        });
-        return;
+      if (!forceRefresh) {
+        const cached = getCachedUpdate(cacheKey);
+        if (cached) {
+          res.json({
+            briefing: cached.briefing,
+            summary: cached.summary,
+            departments: cached.departments,
+            sources: cached.sources,
+            officialPortals,
+            domain: 'all',
+            jurisdiction: cached.jurisdiction,
+            dateKey: cached.dateKey,
+            dateLabel: cached.dateLabel,
+            mode: cached.mode,
+            fetchedAt: cached.fetchedAt,
+            cached: true,
+          });
+          return;
+        }
       }
 
       const ai = getAiClient();
+      const portalContext = formatOfficialPortalsPrompt(officialPortals);
+      const langRule = getLanguageInstruction(language);
 
-      const prompt = [
-        `Find the latest official public updates, standard revisions, portal rules, and compliance reminders for: ${domainLabel(domain)} in ${jurisdiction}.`,
-        `Language requirement: ${getLanguageInstruction(language)}`,
-        formatOfficialPortalsPrompt(officialPortals),
-        'Search both official central/state government board portals (.gov.in and .nic.in) and reputable industry/compliance news and technical websites focused strictly on Fire Safety/NOC, Environment Clearance, and PCB norms.',
-        'Focus strictly on Fire Department NOC norms, MoEFCC/SEIAA Environment Clearance rules, and CPCB/SPCB Pollution Control Board standards.',
-        'Provide a clean, concise public briefing with plain-text bullets under each category: what changed, who is affected, and what applicants should update in their NOC data before filing.',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      let mode: 'live-web' | 'advisory' = 'advisory';
+      let sources: Array<{ url: string; title: string; isOfficial?: boolean }> = [];
+      let normalized: { summary: string; departments: DailyDepartmentUpdate[] } | null = null;
 
-      const interaction = await withTimeout(
-        callWithRetry(() =>
-          ai.interactions.create({
-            model: RULES_DATA.models.updates,
-            input: prompt,
-            system_instruction: STRICT_DOMAIN_INSTRUCTION,
-            generation_config: { thinking_level: 'low' },
-            tools: [{ type: 'google_search' }],
-            store: false,
-          })
-        ),
-        UPDATES_TIMEOUT_MS,
-        'UPDATES_TIMEOUT'
-      );
+      // Attempt live web search only when not in cooldown after quota/timeout
+      if (Date.now() >= liveSearchCooldownUntil) {
+        const livePrompt = [
+          `Today's date (India / IST): ${dateLabel} (${dateKey}).`,
+          `Jurisdiction: ${jurisdiction}.`,
+          `Language requirement: ${langRule}`,
+          portalContext,
+          'Search official central/state government portals (.gov.in, .nic.in) and reputable compliance sources for the latest genuine public updates across ALL THREE departments:',
+          '1. "fire": Fire Safety & Fire NOC (NBC Part 4, State Fire Services).',
+          '2. "environment": Environment Clearance (MoEFCC, PARIVESH, EIA, SEIAA/SEAC).',
+          '3. "pcb": Pollution Control Board (CPCB/SPCB, CTE/CTO, emissions, effluent, waste).',
+          'Return a strict JSON object with summary and departments containing ALL THREE keys: "fire", "environment", "pcb", with 2 concise items per department.',
+          'Never invent fake circular numbers, fake notification dates, or fake breaking news. If no new gazette circular appeared today, highlight active compliance priorities and portal checks to verify today.',
+        ]
+          .filter(Boolean)
+          .join('\n');
 
-      const briefing =
-        extractAllModelText(interaction) ||
-        'No new notifications were returned for this selection.';
-      const sources = extractGroundedSources(interaction.steps);
+        try {
+          const liveInteraction = await withTimeout(
+            ai.interactions.create({
+              model: RULES_DATA.models.updates,
+              input: livePrompt,
+              system_instruction: STRICT_DOMAIN_INSTRUCTION,
+              generation_config: { thinking_level: 'low' },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: DAILY_UPDATES_RESPONSE_SCHEMA,
+              },
+              tools: [{ type: 'google_search' }],
+              store: false,
+            }),
+            LIVE_SEARCH_ATTEMPT_TIMEOUT_MS,
+            'LIVE_TIMEOUT'
+          );
+
+          const liveRaw = extractAllModelText(liveInteraction);
+          const liveParsed = extractJsonObject(liveRaw);
+          normalized = normalizeDailyUpdates(liveParsed);
+          sources = extractGroundedSources(liveInteraction.steps);
+          mode = 'live-web';
+        } catch (liveErr) {
+          const status = extractErrorStatus(liveErr);
+          const msg = liveErr instanceof Error ? liveErr.message.toLowerCase() : '';
+          if (status === 429 || msg.includes('quota') || msg.includes('rate') || msg.includes('live_timeout')) {
+            liveSearchCooldownUntil = Date.now() + LIVE_SEARCH_COOLDOWN_MS;
+          }
+          console.warn(
+            `[${new Date().toISOString()}] Live daily updates skipped (${status || msg || 'error'}); using official standards brief.`
+          );
+        }
+      }
+
+      // Fast structured daily standards brief across all three departments
+      if (!normalized) {
+        const advisoryPrompt = [
+          `Today's date (India / IST): ${dateLabel} (${dateKey}).`,
+          `Prepare today's concise daily compliance briefing for ${jurisdiction} covering ALL THREE departments:`,
+          '1. "fire": Fire Safety & Fire Department NOC (NBC Part 4, exits, staircases, setbacks, hydrants, sprinklers, alarms, renewal checks).',
+          '2. "environment": Environment Clearance & Standards (MoEFCC, PARIVESH, EIA screening, SEIAA/SEAC, green belt, rainwater harvesting, STP, solid waste).',
+          '3. "pcb": Pollution Control Board NOC & Standards (CPCB/SPCB Red/Orange/Green/White categories, CTE/CTO, BOD/COD/TSS/pH, stack emissions, noise, hazardous & e-waste).',
+          `Language requirement: ${langRule}`,
+          portalContext,
+          'Return JSON with "summary" and "departments" containing ALL THREE department entries ("fire", "environment", "pcb"), each with 2 crisp, practical, non-repetitive items covering current standards, active enforcement checks, or pre-filing verification steps for today.',
+          'CRITICAL HONESTY RULE: Do NOT invent fake notification numbers, fake circular IDs, fake gazette dates, or fake breaking news announcements. Clearly focus on current official standards and practical checks applicants should confirm on the official board portals.',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const advisoryInteraction = await withTimeout(
+          callWithRetry(() =>
+            ai.interactions.create({
+              model: RULES_DATA.models.dailyUpdates,
+              input: advisoryPrompt,
+              system_instruction: STRICT_DOMAIN_INSTRUCTION,
+              generation_config: { thinking_level: 'minimal' },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: DAILY_UPDATES_RESPONSE_SCHEMA,
+              },
+              store: false,
+            })
+          ),
+          UPDATES_TIMEOUT_MS,
+          'UPDATES_TIMEOUT'
+        );
+
+        const advisoryRaw = extractAllModelText(advisoryInteraction);
+        const advisoryParsed = extractJsonObject(advisoryRaw);
+        normalized = normalizeDailyUpdates(advisoryParsed);
+        sources = [];
+        mode = 'advisory';
+      }
+
+      const briefing = buildDailyBriefingText(normalized.summary, normalized.departments);
       const fetchedAt = new Date().toISOString();
 
       setCachedUpdate(cacheKey, {
         briefing,
+        summary: normalized.summary,
+        departments: normalized.departments,
         sources,
-        domain,
+        domain: 'all',
+        jurisdiction,
+        dateKey,
+        dateLabel,
+        mode,
         fetchedAt,
-        expiresAt: Date.now() + WEB_CACHE_TTL_MS,
+        expiresAt: Date.now() + DAILY_CACHE_TTL_MS,
       });
 
       if (!res.headersSent) {
         res.json({
           briefing,
+          summary: normalized.summary,
+          departments: normalized.departments,
           sources,
           officialPortals,
-          domain,
+          domain: 'all',
+          jurisdiction,
+          dateKey,
+          dateLabel,
+          mode,
           fetchedAt,
           cached: false,
         });
@@ -1163,7 +1402,7 @@ async function createServer() {
       if (!res.headersSent) {
         if (err instanceof Error && err.message === 'UPDATES_TIMEOUT') {
           res.status(504).json({
-            error: 'Live regulatory updates took too long to respond. Please try refreshing again shortly.',
+            error: 'Daily standards briefing took too long to respond. Please try refreshing again shortly.',
           });
           return;
         }
@@ -1171,6 +1410,22 @@ async function createServer() {
         res.status(status).json({ error: message });
       }
     }
+  };
+
+  app.post('/api/noc/updates', (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    void handleDailyUpdates(body, res);
+  });
+
+  app.get('/api/noc/updates', (req: Request, res: Response) => {
+    void handleDailyUpdates(
+      {
+        jurisdiction: req.query.state ?? req.query.jurisdiction,
+        language: req.query.lang ?? req.query.language,
+        forceRefresh: req.query.refresh ?? req.query.forceRefresh,
+      },
+      res
+    );
   });
 
   // 3. NOC Data Checker & Flaw/Improvement Suggestion Engine (supports text + optional image/PDF)

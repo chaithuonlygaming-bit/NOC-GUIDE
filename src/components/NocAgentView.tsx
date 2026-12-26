@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Calendar,
   Droplets,
   Flame,
   Globe,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { INDIA_STATES, LANGUAGE_OPTIONS } from '../data/states';
 import {
+  DailyDepartmentUpdate,
   GroundedSource,
   LanguageCode,
   NocChatMessage,
@@ -79,6 +81,78 @@ function safeExternalUrl(raw: string): string | null {
   }
 }
 
+const DAILY_UPDATES_STORAGE_KEY = 'chaithu_daily_updates_v1';
+
+function getTodayIstDateKey(): string {
+  try {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function getDailyCacheKey(dateKey: string, state: string, lang: LanguageCode): string {
+  return `${dateKey}|${state.trim().toLowerCase()}|${lang}`;
+}
+
+function readDailyUpdatesCache(cacheKey: string): NocUpdatesState | null {
+  try {
+    const raw = window.localStorage.getItem(DAILY_UPDATES_STORAGE_KEY);
+    if (!raw) return null;
+    const store = JSON.parse(raw) as Record<string, NocUpdatesState>;
+    const entry = store?.[cacheKey];
+    if (!entry || !Array.isArray(entry.departments) || entry.departments.length < 3) {
+      return null;
+    }
+    return { ...entry, cached: true };
+  } catch {
+    return null;
+  }
+}
+
+function writeDailyUpdatesCache(cacheKey: string, entry: NocUpdatesState): void {
+  try {
+    const raw = window.localStorage.getItem(DAILY_UPDATES_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, NocUpdatesState>) : {};
+    const todayPrefix = `${getTodayIstDateKey()}|`;
+    const nextStore: Record<string, NocUpdatesState> = {};
+    // Keep only today's cached entries so localStorage stays fresh and tiny
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k.startsWith(todayPrefix)) {
+        nextStore[k] = v;
+      }
+    }
+    nextStore[cacheKey] = entry;
+    window.localStorage.setItem(DAILY_UPDATES_STORAGE_KEY, JSON.stringify(nextStore));
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}
+
+const DEPT_META: Record<
+  DailyDepartmentUpdate['department'],
+  { label: string; icon: React.ComponentType<{ className?: string }>; accentClass: string; borderClass: string }
+> = {
+  fire: {
+    label: 'Fire Safety & Fire NOC',
+    icon: Flame,
+    accentClass: 'text-amber-500',
+    borderClass: 'border-amber-500/45',
+  },
+  environment: {
+    label: 'Environment Clearance',
+    icon: Trees,
+    accentClass: 'text-emerald-500',
+    borderClass: 'border-emerald-500/45',
+  },
+  pcb: {
+    label: 'Pollution Control Board (PCB)',
+    icon: Droplets,
+    accentClass: 'text-sky-500',
+    borderClass: 'border-sky-500/45',
+  },
+};
+
 export const NocAgentView: React.FC<NocAgentViewProps> = ({
   config,
   messages,
@@ -104,6 +178,7 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const updatesRequestIdRef = useRef(0);
   const handledQueryIdRef = useRef<number | null>(null);
   const surface = getSurfaceClasses(config);
 
@@ -265,31 +340,95 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
     }
   };
 
-  const fetchLiveUpdates = async () => {
-    if (updatesLoading) return;
-    setUpdatesLoading(true);
-    setUpdatesError(null);
-    try {
-      const payload = await safeFetchJson<{
-        briefing?: string;
-        sources?: GroundedSource[];
-        officialPortals?: OfficialPortalRef[];
-      }>('/api/noc/updates', { domain, jurisdiction: selectedState, language });
-      setUpdates({
-        briefing: typeof payload.briefing === 'string' ? payload.briefing : '',
-        sources: Array.isArray(payload.sources) ? payload.sources : [],
-        officialPortals: Array.isArray(payload.officialPortals) ? payload.officialPortals : [],
-        domain,
-        fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      });
-    } catch (err) {
-      setUpdatesError(
-        err instanceof Error ? err.message : 'Failed to fetch latest regulatory updates.'
-      );
-    } finally {
-      setUpdatesLoading(false);
-    }
-  };
+  const fetchDailyUpdates = useCallback(
+    async (forceRefresh = false) => {
+      const requestId = ++updatesRequestIdRef.current;
+      const todayKey = getTodayIstDateKey();
+      const cacheKey = getDailyCacheKey(todayKey, selectedState, language);
+
+      if (!forceRefresh) {
+        const cached = readDailyUpdatesCache(cacheKey);
+        if (cached) {
+          setUpdates(cached);
+          setUpdatesError(null);
+          setUpdatesLoading(false);
+          return;
+        }
+      }
+
+      setUpdatesLoading(true);
+      setUpdatesError(null);
+      try {
+        const payload = await safeFetchJson<{
+          briefing?: string;
+          summary?: string;
+          departments?: DailyDepartmentUpdate[];
+          sources?: GroundedSource[];
+          officialPortals?: OfficialPortalRef[];
+          dateKey?: string;
+          dateLabel?: string;
+          mode?: 'live-web' | 'advisory';
+          cached?: boolean;
+          fetchedAt?: string;
+        }>('/api/noc/updates', {
+          jurisdiction: selectedState,
+          language,
+          forceRefresh,
+        });
+
+        if (requestId !== updatesRequestIdRef.current) return;
+
+        const fetchedIso = typeof payload.fetchedAt === 'string' ? payload.fetchedAt : '';
+        const formattedTime = (() => {
+          if (fetchedIso) {
+            const dt = new Date(fetchedIso);
+            if (!Number.isNaN(dt.getTime())) {
+              return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            }
+          }
+          return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        })();
+
+        const resolvedDateKey =
+          typeof payload.dateKey === 'string' && payload.dateKey ? payload.dateKey : todayKey;
+        const resolvedEntry: NocUpdatesState = {
+          briefing: typeof payload.briefing === 'string' ? payload.briefing : '',
+          summary: typeof payload.summary === 'string' ? payload.summary : undefined,
+          departments: Array.isArray(payload.departments) ? payload.departments : undefined,
+          sources: Array.isArray(payload.sources) ? payload.sources : [],
+          officialPortals: Array.isArray(payload.officialPortals) ? payload.officialPortals : [],
+          domain: 'all',
+          jurisdiction: selectedState,
+          dateKey: resolvedDateKey,
+          dateLabel:
+            typeof payload.dateLabel === 'string' && payload.dateLabel
+              ? payload.dateLabel
+              : resolvedDateKey,
+          mode: payload.mode === 'live-web' ? 'live-web' : 'advisory',
+          cached: Boolean(payload.cached),
+          fetchedAt: formattedTime,
+        };
+
+        setUpdates(resolvedEntry);
+        writeDailyUpdatesCache(getDailyCacheKey(resolvedDateKey, selectedState, language), resolvedEntry);
+      } catch (err) {
+        if (requestId !== updatesRequestIdRef.current) return;
+        setUpdatesError(
+          err instanceof Error ? err.message : 'Failed to load daily standards updates.'
+        );
+      } finally {
+        if (requestId === updatesRequestIdRef.current) {
+          setUpdatesLoading(false);
+        }
+      }
+    },
+    [selectedState, language]
+  );
+
+  // Auto-load today's daily briefing on mount and when state or language changes
+  useEffect(() => {
+    void fetchDailyUpdates(false);
+  }, [fetchDailyUpdates]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -639,22 +778,22 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
           </form>
         </section>
 
-        {/* Live Regulatory Updates Briefing */}
+        {/* Daily Regulatory Standards & Updates (All Three Departments) */}
         <aside className={`lg:col-span-4 flex flex-col p-5 app-radius gap-4 ${surface.panel}`}>
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                Latest Standards & Updates
+                Latest Standards &amp; Updates
               </h2>
               <p className={`text-xs mt-0.5 ${surface.textMuted}`}>
-                Live briefing for {selectedState}
+                Daily brief for {selectedState} · All 3 departments
               </p>
             </div>
             <button
               type="button"
-              onClick={() => void fetchLiveUpdates()}
+              onClick={() => void fetchDailyUpdates(true)}
               disabled={updatesLoading}
-              aria-label="Fetch latest regulatory updates"
+              aria-label="Refresh daily standards updates"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {updatesLoading ? (
@@ -662,59 +801,98 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
               ) : (
                 <RefreshCw className="h-3.5 w-3.5" />
               )}
-              <span>{updates ? 'Refresh' : 'Load'}</span>
+              <span>Refresh</span>
             </button>
           </div>
 
           <div className={`flex-1 overflow-y-auto pr-1 text-xs leading-relaxed ${surface.textSecondary}`}>
             {updatesLoading && (
-              <div className={`flex items-center gap-2 py-8 justify-center ${surface.textMuted}`}>
+              <div className={`flex flex-col items-center gap-2 py-10 justify-center text-center ${surface.textMuted}`}>
                 <Loader2 className="h-4 w-4 animate-spin accent-text" />
-                <span>Searching official public updates...</span>
+                <span>Loading today&apos;s Fire, Environment &amp; PCB updates...</span>
               </div>
             )}
 
             {!updatesLoading && updatesError && (
-              <p className="text-xs text-rose-500 py-2">{updatesError}</p>
-            )}
-
-            {!updatesLoading && !updatesError && !updates && (
-              <div className="space-y-4 py-2">
-                <p className={surface.textMuted}>
-                  Click Load to fetch current regulatory changes, portal notifications, and
-                  updated compliance thresholds across Fire, Environment, and PCB.
-                </p>
-                <div className={`pt-4 border-t ${surface.border} space-y-3`}>
-                  <div className="space-y-0.5">
-                    <div className={`font-semibold ${surface.textPrimary}`}>Fire Department NOC</div>
-                    <p className={surface.textMuted}>
-                      Staircase widths, setbacks, fire water tanks, hydrants, and alarm compliance.
-                    </p>
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className={`font-semibold ${surface.textPrimary}`}>Environment Clearance</div>
-                    <p className={surface.textMuted}>
-                      EIA screening thresholds, green belt area, STP, and rainwater harvesting norms.
-                    </p>
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className={`font-semibold ${surface.textPrimary}`}>Pollution Control Board</div>
-                    <p className={surface.textMuted}>
-                      CTE/CTO categories, effluent discharge limits, stack emissions, and waste handling.
-                    </p>
-                  </div>
-                </div>
+              <div className="space-y-3 py-3">
+                <p className="text-xs text-rose-500">{updatesError}</p>
+                <button
+                  type="button"
+                  onClick={() => void fetchDailyUpdates(true)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium app-radius-sm ${surface.panelMuted} ${surface.textPrimary}`}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Try again</span>
+                </button>
               </div>
             )}
 
-            {!updatesLoading && updates && (
-              <div className="space-y-3">
-                <div className={`text-[11px] tabular-nums ${surface.textMuted}`}>
-                  Updated at {updates.fetchedAt} · {DOMAIN_OPTIONS.find((d) => d.id === updates.domain)?.label}
+            {!updatesLoading && !updatesError && updates && (
+              <div className="space-y-4">
+                <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] tabular-nums pb-3 border-b ${surface.border} ${surface.textMuted}`}>
+                  <span className={`inline-flex items-center gap-1 font-medium ${surface.textPrimary}`}>
+                    <Calendar className="h-3 w-3 accent-text" />
+                    {updates.dateLabel || updates.dateKey || getTodayIstDateKey()}
+                  </span>
+                  <span>·</span>
+                  <span>Updated {updates.fetchedAt}</span>
+                  <span>·</span>
+                  <span className={updates.mode === 'live-web' ? 'text-emerald-500 font-medium' : surface.textMuted}>
+                    {updates.mode === 'live-web'
+                      ? 'Live web search'
+                      : 'Official standards daily brief'}
+                  </span>
                 </div>
-                <div className={`whitespace-pre-wrap break-words ${surface.textPrimary}`}>
-                  {updates.briefing}
-                </div>
+
+                {updates.summary && (
+                  <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
+                    {updates.summary}
+                  </p>
+                )}
+
+                {updates.departments && updates.departments.length > 0 ? (
+                  <div className="space-y-4">
+                    {updates.departments.map((dept) => {
+                      const meta = DEPT_META[dept.department];
+                      const DeptIcon = meta.icon;
+                      return (
+                        <div
+                          key={dept.department}
+                          className={`pl-3 border-l-2 ${meta.borderClass} space-y-2.5`}
+                        >
+                          <div className={`flex items-center gap-1.5 text-xs font-semibold ${surface.textPrimary}`}>
+                            <DeptIcon className={`h-3.5 w-3.5 shrink-0 ${meta.accentClass}`} />
+                            <span>{meta.label}</span>
+                          </div>
+                          <div className="space-y-2.5">
+                            {dept.items.map((item, idx) => (
+                              <div key={`${dept.department}-${idx}`} className="space-y-0.5">
+                                <div className={`text-xs font-medium ${surface.textPrimary}`}>
+                                  {item.headline}
+                                </div>
+                                <p className={`text-[11px] leading-relaxed ${surface.textSecondary}`}>
+                                  {item.summary}
+                                </p>
+                                <p className={`text-[11px] leading-relaxed ${surface.textMuted}`}>
+                                  <span className={`font-medium ${surface.textPrimary}`}>Action:</span>{' '}
+                                  {item.action}
+                                </p>
+                                <div className={`text-[10px] ${surface.textMuted}`}>
+                                  Authority: {item.authority}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className={`whitespace-pre-wrap break-words ${surface.textPrimary}`}>
+                    {updates.briefing}
+                  </div>
+                )}
+
                 {renderSources(updates.sources)}
                 {renderOfficialPortals(updates.officialPortals)}
               </div>

@@ -66,6 +66,35 @@
         "type": "string",
         "enum": ["Ready for Filing", "Needs Revisions", "Major Gaps Found", "Out of Scope"]
       },
+      "nocVerdict": {
+        "type": "string",
+        "enum": ["Likely Eligible", "Needs Improvements", "Not Eligible Yet", "Out of Scope"]
+      },
+      "verdictHeadline": { "type": "string" },
+      "verdictExplanation": { "type": "string" },
+      "improvementsToGetNoc": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "departmentVerdicts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "department": {
+              "type": "string",
+              "enum": ["fire", "environment", "pcb"]
+            },
+            "verdict": {
+              "type": "string",
+              "enum": ["Likely Eligible", "Needs Improvements", "Not Eligible Yet", "More Details Needed"]
+            },
+            "answer": { "type": "string" },
+            "topImprovement": { "type": "string" }
+          },
+          "required": ["department", "verdict", "answer", "topImprovement"]
+        }
+      },
       "summary": { "type": "string" },
       "checks": {
         "type": "array",
@@ -122,6 +151,11 @@
       "scopeStatus",
       "domain",
       "readinessLevel",
+      "nocVerdict",
+      "verdictHeadline",
+      "verdictExplanation",
+      "improvementsToGetNoc",
+      "departmentVerdicts",
       "summary",
       "checks",
       "flawsAndChanges",

@@ -6,20 +6,28 @@ import {
   ClipboardCheck,
   Copy,
   Download,
+  Droplets,
   FileText,
+  Flame,
   HelpCircle,
   History,
   Loader2,
   Paperclip,
   Printer,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
+  Trees,
   X,
+  XCircle,
 } from 'lucide-react';
 import { INDIA_STATES, LANGUAGE_OPTIONS } from '../data/states';
 import {
   ComplianceReport,
+  DepartmentNocVerdict,
   LanguageCode,
   NocDomain,
+  NocVerdictStatus,
   OfficialPortalRef,
   SavedReportEntry,
   ThemeConfig,
@@ -216,6 +224,17 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         scopeStatus: raw.scopeStatus === 'OUT_OF_SCOPE' ? 'OUT_OF_SCOPE' : 'IN_SCOPE',
         domain: raw.domain || 'mixed',
         readinessLevel: raw.readinessLevel || 'Needs Revisions',
+        nocVerdict: raw.nocVerdict,
+        verdictHeadline:
+          typeof raw.verdictHeadline === 'string' ? raw.verdictHeadline : undefined,
+        verdictExplanation:
+          typeof raw.verdictExplanation === 'string' ? raw.verdictExplanation : undefined,
+        improvementsToGetNoc: Array.isArray(raw.improvementsToGetNoc)
+          ? raw.improvementsToGetNoc
+          : undefined,
+        departmentVerdicts: Array.isArray(raw.departmentVerdicts)
+          ? raw.departmentVerdicts
+          : undefined,
         summary: typeof raw.summary === 'string' ? raw.summary : 'Compliance review completed.',
         checks: Array.isArray(raw.checks) ? raw.checks : [],
         flawsAndChanges: Array.isArray(raw.flawsAndChanges) ? raw.flawsAndChanges : [],
@@ -258,37 +277,101 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     }
   };
 
+  const deriveVerdict = (r: ComplianceReport): NocVerdictStatus => {
+    if (r.nocVerdict) return r.nocVerdict;
+    if (r.scopeStatus === 'OUT_OF_SCOPE') return 'Out of Scope';
+    if (r.readinessLevel === 'Ready for Filing') return 'Likely Eligible';
+    if (r.readinessLevel === 'Major Gaps Found') return 'Not Eligible Yet';
+    return 'Needs Improvements';
+  };
+
+  const deriveImprovements = (r: ComplianceReport): string[] => {
+    if (Array.isArray(r.improvementsToGetNoc) && r.improvementsToGetNoc.length > 0) {
+      return r.improvementsToGetNoc;
+    }
+    return r.suggestions
+      .slice(0, 5)
+      .map((s) => `${s.field}: Update from "${s.currentValue}" to ${s.suggestedModification}.`);
+  };
+
   const formatReportText = (r: ComplianceReport): string => {
+    const overallVerdict = deriveVerdict(r);
+    const improvements = deriveImprovements(r);
     const lines: string[] = [
-      `NOC COMPLIANCE & DATA MODIFICATION REPORT`,
+      `NOC ELIGIBILITY & COMPLIANCE REPORT`,
       `Project: ${projectName || 'Not specified'}`,
       `Jurisdiction: ${selectedState}`,
       `Domain: ${r.domain.toUpperCase()}`,
+      `NOC Eligibility Verdict: ${overallVerdict}`,
       `Readiness: ${r.readinessLevel}`,
       '',
-      `SUMMARY`,
-      r.summary,
-      '',
-      `PARAMETER CHECKS AGAINST GOVERNMENT STANDARDS`,
-      ...r.checks.map(
-        (c) =>
-          `- [${c.status}] ${c.parameter}: Submitted "${c.submittedValue}" | Standard: ${c.governmentStandard} (${c.reference})`
-      ),
-      '',
-      `FLAWS & STANDARD CHANGES TO ADDRESS`,
-      ...r.flawsAndChanges.map((f) => `- [${f.severity}] ${f.issue} — ${f.impact}`),
-      '',
-      `SUGGESTED DATA MODIFICATIONS`,
-      ...r.suggestions.map((s, idx) => {
-        const mark = appliedFixes.includes(idx) ? '[x]' : '[ ]';
-        return `- ${mark} ${s.field}: "${s.currentValue}" -> "${s.suggestedModification}" (${s.rationale})`;
-      }),
-      '',
-      `PRE-FILING CHECKLIST`,
-      ...r.checklist.map((item) => `- [ ] ${item}`),
-      '',
-      `Note: ${r.disclaimer}`,
+      `ANSWER BASED ON YOUR PROVIDED DETAILS`,
+      ...(r.verdictHeadline ? [r.verdictHeadline] : []),
+      r.verdictExplanation || r.summary,
     ];
+
+    if (r.summary && r.verdictExplanation && r.summary !== r.verdictExplanation) {
+      lines.push('', `SUMMARY`, r.summary);
+    }
+
+    if (Array.isArray(r.departmentVerdicts) && r.departmentVerdicts.length > 0) {
+      lines.push('', `NOC STATUS BY DEPARTMENT`);
+      for (const dv of r.departmentVerdicts) {
+        const label =
+          dv.department === 'fire'
+            ? 'Fire Safety & Fire NOC'
+            : dv.department === 'environment'
+              ? 'Environment Clearance'
+              : 'Pollution Control Board (PCB)';
+        lines.push(`- ${label} [${dv.verdict}]: ${dv.answer}`);
+        if (dv.topImprovement) {
+          lines.push(`  Improvement: ${dv.topImprovement}`);
+        }
+      }
+    }
+
+    if (improvements.length > 0) {
+      lines.push('', `WHAT TO IMPROVE TO GET YOUR NOC`);
+      improvements.forEach((item, idx) => {
+        lines.push(`${idx + 1}. ${item}`);
+      });
+    }
+
+    if (r.checks.length > 0) {
+      lines.push(
+        '',
+        `PARAMETER CHECKS AGAINST GOVERNMENT STANDARDS`,
+        ...r.checks.map(
+          (c) =>
+            `- [${c.status}] ${c.parameter}: Submitted "${c.submittedValue}" | Standard: ${c.governmentStandard} (${c.reference})`
+        )
+      );
+    }
+
+    if (r.flawsAndChanges.length > 0) {
+      lines.push(
+        '',
+        `FLAWS & STANDARD CHANGES TO ADDRESS`,
+        ...r.flawsAndChanges.map((f) => `- [${f.severity}] ${f.issue} — ${f.impact}`)
+      );
+    }
+
+    if (r.suggestions.length > 0) {
+      lines.push(
+        '',
+        `SUGGESTED DATA MODIFICATIONS`,
+        ...r.suggestions.map((s, idx) => {
+          const mark = appliedFixes.includes(idx) ? '[x]' : '[ ]';
+          return `- ${mark} ${s.field}: "${s.currentValue}" -> "${s.suggestedModification}" (${s.rationale})`;
+        })
+      );
+    }
+
+    if (r.checklist.length > 0) {
+      lines.push('', `PRE-FILING CHECKLIST`, ...r.checklist.map((item) => `- [ ] ${item}`));
+    }
+
+    lines.push('', `Note: ${r.disclaimer}`);
     return lines.join('\n');
   };
 
@@ -340,13 +423,84 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     return surface.textSecondary;
   };
 
+  const verdictMeta = (verdict: NocVerdictStatus | DepartmentNocVerdict['verdict']) => {
+    switch (verdict) {
+      case 'Likely Eligible':
+        return {
+          label: 'Likely to Get NOC',
+          text: 'text-emerald-500',
+          badge: 'bg-emerald-500/12 text-emerald-500 border border-emerald-500/30',
+          border: 'border-emerald-500/35',
+          icon: <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0" />,
+        };
+      case 'Needs Improvements':
+        return {
+          label: 'Improvements Needed',
+          text: 'text-amber-500',
+          badge: 'bg-amber-500/12 text-amber-500 border border-amber-500/30',
+          border: 'border-amber-500/35',
+          icon: <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />,
+        };
+      case 'Not Eligible Yet':
+        return {
+          label: 'Not Eligible Yet',
+          text: 'text-rose-500',
+          badge: 'bg-rose-500/12 text-rose-500 border border-rose-500/30',
+          border: 'border-rose-500/35',
+          icon: <XCircle className="h-4 w-4 text-rose-500 shrink-0" />,
+        };
+      case 'More Details Needed':
+        return {
+          label: 'More Details Needed',
+          text: 'text-sky-500',
+          badge: 'bg-sky-500/12 text-sky-500 border border-sky-500/30',
+          border: 'border-sky-500/30',
+          icon: <HelpCircle className="h-4 w-4 text-sky-500 shrink-0" />,
+        };
+      default:
+        return {
+          label: 'Coming soon',
+          text: surface.textMuted,
+          badge: `${surface.panelMuted} ${surface.textMuted} border ${surface.border}`,
+          border: surface.border,
+          icon: <HelpCircle className={`h-4 w-4 shrink-0 ${surface.textMuted}`} />,
+        };
+    }
+  };
+
+  const deptMeta = (dept: DepartmentNocVerdict['department']) => {
+    switch (dept) {
+      case 'fire':
+        return {
+          title: 'Fire Safety & Fire NOC',
+          icon: <Flame className="h-4 w-4 text-orange-500 shrink-0" />,
+        };
+      case 'environment':
+        return {
+          title: 'Environment Clearance',
+          icon: <Trees className="h-4 w-4 text-emerald-500 shrink-0" />,
+        };
+      default:
+        return {
+          title: 'Pollution Control Board (PCB)',
+          icon: <Droplets className="h-4 w-4 text-sky-500 shrink-0" />,
+        };
+    }
+  };
+
+  const activeVerdict = report ? deriveVerdict(report) : null;
+  const activeVerdictMeta = activeVerdict ? verdictMeta(activeVerdict) : null;
+  const activeImprovements = report ? deriveImprovements(report) : [];
+  const activeDepartmentVerdicts =
+    report && Array.isArray(report.departmentVerdicts) ? report.departmentVerdicts : [];
+
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
       {/* Header */}
       <section className="no-print flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1.5 max-w-2xl">
           <p className={`text-xs font-medium ${surface.textSecondary}`}>
-            Standards Comparison · Saved Report History · Printable PDF Export
+            NOC Eligibility Verdict · Fire, Environment &amp; PCB · Improvement Plan
           </p>
           <h1
             className={`font-display text-3xl sm:text-4xl font-semibold tracking-tight ${surface.textPrimary}`}
@@ -354,8 +508,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             NOC Data Checker
           </h1>
           <p className={`text-sm ${surface.textSecondary}`}>
-            Compare client data or an attached PDF/photo against government standards, check off
-            each revision, and save or print a formatted report.
+            Enter your project data or attach a PDF/photo to see whether you are likely to get an
+            NOC across Fire, Environment, and PCB, with an answer based on your exact details and
+            what to improve first.
           </p>
         </div>
 
@@ -449,8 +604,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                         {entry.jurisdiction} · {entry.report.domain.toUpperCase()}
                       </div>
                       <div className="text-[11px] tabular-nums flex items-center gap-2">
-                        <span className={readinessTone(entry.report.readinessLevel)}>
-                          {entry.report.readinessLevel}
+                        <span className={verdictMeta(deriveVerdict(entry.report)).text}>
+                          {entry.report.nocVerdict || entry.report.readinessLevel}
                         </span>
                         <span className={surface.textMuted}>
                           · {doneFixes}/{totalFixes} fixes
@@ -639,7 +794,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             ) : (
               <>
                 <ClipboardCheck className="h-4 w-4" />
-                <span>Check Data &amp; Suggest Fixes</span>
+                <span>Check NOC Eligibility &amp; Fixes</span>
               </>
             )}
           </button>
@@ -649,12 +804,16 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       </form>
 
       {/* Results View (formatted cleanly for both screen & Print/PDF) */}
-      {report && (
+      {report && activeVerdict && activeVerdictMeta && (
         <div className="print-report space-y-6">
-          {/* Summary Banner */}
-          <section className={`p-6 app-radius space-y-3 ${surface.panel}`}>
+          {/* NOC Eligibility Verdict Banner */}
+          <section
+            className={`p-6 app-radius space-y-4 border ${surface.panel} ${
+              report.scopeStatus === 'IN_SCOPE' ? activeVerdictMeta.border : ''
+            }`}
+          >
             <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-              <div className="space-y-1">
+              <div className="space-y-2 min-w-0">
                 <div className={`text-xs ${surface.textMuted}`}>
                   {projectName || 'Client Submission'} · {selectedState} · Domain:{' '}
                   {report.domain.toUpperCase()} · Readiness:{' '}
@@ -662,9 +821,31 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                     {report.readinessLevel}
                   </span>
                 </div>
-                <h2 className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
-                  Compliance Review Summary
-                </h2>
+
+                {report.scopeStatus === 'IN_SCOPE' ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold app-radius-sm ${activeVerdictMeta.badge}`}
+                      >
+                        {activeVerdictMeta.icon}
+                        <span>{activeVerdict}</span>
+                      </span>
+                      <span className={`text-xs font-medium ${surface.textMuted}`}>
+                        Will You Get the NOC?
+                      </span>
+                    </div>
+                    <h2
+                      className={`font-display text-2xl sm:text-[26px] font-semibold leading-snug ${surface.textPrimary}`}
+                    >
+                      {report.verdictHeadline || activeVerdictMeta.label}
+                    </h2>
+                  </>
+                ) : (
+                  <h2 className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
+                    Coming soon
+                  </h2>
+                )}
               </div>
 
               <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
@@ -694,11 +875,115 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 </button>
               </div>
             </div>
-            <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>{report.summary}</p>
+
+            {report.scopeStatus === 'IN_SCOPE' ? (
+              <div className="space-y-2.5 pt-2 border-t border-black/10 dark:border-white/10">
+                <p className={`text-sm leading-relaxed ${surface.textPrimary}`}>
+                  <span className={`text-xs font-semibold uppercase tracking-wide mr-2 ${surface.textMuted}`}>
+                    Answer from your details
+                  </span>
+                  {report.verdictExplanation || report.summary}
+                </p>
+                {report.summary &&
+                  report.verdictExplanation &&
+                  report.summary.trim() !== report.verdictExplanation.trim() && (
+                    <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
+                      {report.summary}
+                    </p>
+                  )}
+              </div>
+            ) : (
+              <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>{report.summary}</p>
+            )}
           </section>
 
           {report.scopeStatus === 'IN_SCOPE' && (
             <>
+              {/* All Three Departments — NOC Status */}
+              {activeDepartmentVerdicts.length > 0 && (
+                <section className="space-y-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                      NOC Status Across All Three Departments
+                    </h3>
+                    <span className={`text-xs ${surface.textMuted}`}>
+                      Fire Safety · Environment Clearance · Pollution Control Board (PCB)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+                    {activeDepartmentVerdicts.map((dv) => {
+                      const dInfo = deptMeta(dv.department);
+                      const vInfo = verdictMeta(dv.verdict);
+                      return (
+                        <div
+                          key={dv.department}
+                          className={`p-5 app-radius border flex flex-col justify-between gap-3 ${surface.panel} ${vInfo.border}`}
+                        >
+                          <div className="space-y-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                {dInfo.icon}
+                                <h4
+                                  className={`text-sm font-semibold leading-snug ${surface.textPrimary}`}
+                                >
+                                  {dInfo.title}
+                                </h4>
+                              </div>
+                            </div>
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${vInfo.badge}`}
+                            >
+                              {vInfo.icon}
+                              <span>{dv.verdict}</span>
+                            </span>
+                            <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
+                              {dv.answer}
+                            </p>
+                          </div>
+                          {dv.topImprovement && (
+                            <div
+                              className={`pt-2.5 border-t text-xs leading-relaxed ${surface.border}`}
+                            >
+                              <span className="font-semibold accent-text block mb-0.5">
+                                Key improvement to get NOC
+                              </span>
+                              <span className={surface.textPrimary}>{dv.topImprovement}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* What to Improve to Get Your NOC */}
+              {activeImprovements.length > 0 && (
+                <section className={`p-6 app-radius space-y-3.5 ${surface.panel}`}>
+                  <div className="space-y-0.5">
+                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                      What Can Be Improved to Get Your NOC
+                    </h3>
+                    <p className={`text-xs ${surface.textMuted}`}>
+                      Actionable changes prioritized from the details you submitted.
+                    </p>
+                  </div>
+                  <ol className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {activeImprovements.map((item, idx) => (
+                      <li
+                        key={idx}
+                        className={`flex items-start gap-3 p-3.5 app-radius-sm text-sm ${surface.panelMuted}`}
+                      >
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-[11px] font-semibold app-radius-sm accent-bg tabular-nums">
+                          {idx + 1}
+                        </span>
+                        <span className={`leading-relaxed ${surface.textPrimary}`}>{item}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              )}
+
               {/* Standards Comparison Table */}
               {report.checks.length > 0 && (
                 <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>

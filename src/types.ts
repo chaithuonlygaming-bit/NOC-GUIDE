@@ -102,10 +102,28 @@ export interface ComplianceSuggestionItem {
   rationale: string;
 }
 
+export type NocVerdictStatus =
+  | 'Likely Eligible'
+  | 'Needs Improvements'
+  | 'Not Eligible Yet'
+  | 'Out of Scope';
+
+export interface DepartmentNocVerdict {
+  department: 'fire' | 'environment' | 'pcb';
+  verdict: 'Likely Eligible' | 'Needs Improvements' | 'Not Eligible Yet' | 'More Details Needed';
+  answer: string;
+  topImprovement: string;
+}
+
 export interface ComplianceReport {
   scopeStatus: 'IN_SCOPE' | 'OUT_OF_SCOPE';
   domain: 'fire' | 'environment' | 'pcb' | 'mixed' | 'out_of_scope';
   readinessLevel: 'Ready for Filing' | 'Needs Revisions' | 'Major Gaps Found' | 'Out of Scope';
+  nocVerdict?: NocVerdictStatus;
+  verdictHeadline?: string;
+  verdictExplanation?: string;
+  improvementsToGetNoc?: string[];
+  departmentVerdicts?: DepartmentNocVerdict[];
   summary: string;
   checks: ComplianceCheckItem[];
   flawsAndChanges: ComplianceFlawItem[];

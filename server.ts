@@ -544,6 +544,85 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
         }))
     : [];
 
+  const allowedVerdicts = new Set([
+    'Likely Eligible',
+    'Needs Improvements',
+    'Not Eligible Yet',
+    'Out of Scope',
+  ]);
+  const fallbackVerdict =
+    allowedScope === 'OUT_OF_SCOPE'
+      ? 'Out of Scope'
+      : readinessLevel === 'Ready for Filing'
+        ? 'Likely Eligible'
+        : readinessLevel === 'Major Gaps Found'
+          ? 'Not Eligible Yet'
+          : 'Needs Improvements';
+  const nocVerdict =
+    typeof raw.nocVerdict === 'string' && allowedVerdicts.has(raw.nocVerdict)
+      ? raw.nocVerdict
+      : fallbackVerdict;
+
+  const allowedDeptVerdicts = new Set([
+    'Likely Eligible',
+    'Needs Improvements',
+    'Not Eligible Yet',
+    'More Details Needed',
+  ]);
+  const rawDeptVerdicts = Array.isArray(raw.departmentVerdicts) ? raw.departmentVerdicts : [];
+  const deptMap = new Map<
+    'fire' | 'environment' | 'pcb',
+    {
+      department: 'fire' | 'environment' | 'pcb';
+      verdict: string;
+      answer: string;
+      topImprovement: string;
+    }
+  >();
+  for (const item of rawDeptVerdicts) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const key = typeof obj.department === 'string' ? obj.department.toLowerCase() : '';
+    if (key !== 'fire' && key !== 'environment' && key !== 'pcb') continue;
+    if (deptMap.has(key)) continue;
+    deptMap.set(key, {
+      department: key,
+      verdict:
+        typeof obj.verdict === 'string' && allowedDeptVerdicts.has(obj.verdict)
+          ? obj.verdict
+          : 'More Details Needed',
+      answer: str(obj.answer, 'Submit details for this department to check NOC eligibility.'),
+      topImprovement: str(
+        obj.topImprovement,
+        'Provide required measurements and documents for verification.'
+      ),
+    });
+  }
+  const departmentVerdicts =
+    allowedScope === 'OUT_OF_SCOPE'
+      ? []
+      : (['fire', 'environment', 'pcb'] as const).map((key) => {
+          const existing = deptMap.get(key);
+          if (existing) return existing;
+          return {
+            department: key,
+            verdict: 'More Details Needed',
+            answer:
+              key === 'fire'
+                ? 'Add building height, setbacks, staircase width, water tank, and hydrant/sprinkler specs to assess Fire NOC.'
+                : key === 'environment'
+                  ? 'Add built-up area, plot area, green belt %, STP capacity, and rainwater/waste plans to assess Environment Clearance.'
+                  : 'Add industry activity, water/effluent parameters (pH, BOD, COD, TSS), ETP, stack height, and waste handling to assess PCB NOC.',
+            topImprovement: 'Provide key specs for this department to receive a clear eligibility result.',
+          };
+        });
+
+  const improvementsToGetNoc = Array.isArray(raw.improvementsToGetNoc)
+    ? raw.improvementsToGetNoc
+        .filter((item): item is string => typeof item === 'string' && !!item.trim())
+        .slice(0, 8)
+    : [];
+
   const checklist = Array.isArray(raw.checklist)
     ? raw.checklist.filter((item): item is string => typeof item === 'string' && !!item.trim())
     : [];
@@ -552,6 +631,20 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
     scopeStatus: allowedScope,
     domain,
     readinessLevel,
+    nocVerdict,
+    verdictHeadline: str(
+      raw.verdictHeadline,
+      nocVerdict === 'Likely Eligible'
+        ? 'Likely to get NOC based on provided details'
+        : nocVerdict === 'Not Eligible Yet'
+          ? 'Unlikely to get NOC right now — major gaps found'
+          : nocVerdict === 'Out of Scope'
+            ? 'Coming soon'
+            : 'Needs improvements before applying for NOC'
+    ),
+    verdictExplanation: str(raw.verdictExplanation, str(raw.summary, 'Compliance review completed.')),
+    improvementsToGetNoc,
+    departmentVerdicts,
     summary: str(raw.summary, 'Compliance review completed.'),
     checks,
     flawsAndChanges,
@@ -1570,12 +1663,12 @@ async function createServer() {
         submittedData || '(Refer to attached document/image.)',
         '',
         'Tasks:',
-        '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", domain to "out_of_scope", readinessLevel to "Out of Scope", and set summary strictly to "Coming soon".',
-        '2. Compare every available parameter against applicable central/state government standards and reputable technical/compliance references (e.g., BIS NBC Part 4 Fire & Life Safety, MoEFCC/PARIVESH EIA norms, CPCB/SPCB effluent/emission/category norms, and recognized engineering guidelines).',
-        '3. Mark each parameter as Compliant, Gap, Missing, or Review.',
-        '4. Identify flaws, missing critical measurements, outdated limits, or inconsistencies in flawsAndChanges.',
-        '5. Give specific, practical data modification suggestions in suggestions explaining how the user or client should update their submitted values, design specs, or records to improve NOC approval readiness.',
-        '6. Provide a concise final filing checklist.',
+        '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", domain to "out_of_scope", readinessLevel to "Out of Scope", nocVerdict to "Out of Scope", verdictHeadline to "Coming soon", verdictExplanation to "Coming soon", summary strictly to "Coming soon", improvementsToGetNoc to [], and departmentVerdicts to [].',
+        '2. Clearly answer WHETHER THE USER WILL GET AN NOC RIGHT NOW based directly on the exact details/measurements they submitted: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct one-line verdict, and write verdictExplanation referencing the user\'s actual submitted numbers/facts (height, setbacks, tank size, built-up area, green belt %, STP/ETP capacity, pH/BOD/COD/TSS, stack height, etc.) to explain clearly why they do or do not qualify right now (never guarantee final government approval).',
+        '3. Always populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb"): for departments covered by the submitted data give "Likely Eligible", "Needs Improvements", or "Not Eligible Yet" with a specific answer citing their values and topImprovement; for any department where no relevant specs were submitted, set verdict to "More Details Needed" and state what data is needed.',
+        '4. In improvementsToGetNoc, list 3 to 6 concise, prioritized, concrete improvements needed to get the NOC (referencing exact shortfalls and target values/systems/documents).',
+        '5. Compare every available parameter against applicable central/state government standards and reputable technical/compliance references (e.g., BIS NBC Part 4 Fire & Life Safety, MoEFCC/PARIVESH EIA norms, CPCB/SPCB effluent/emission/category norms, and recognized engineering guidelines). Mark each parameter as Compliant, Gap, Missing, or Review.',
+        '6. Identify flaws, missing critical measurements, outdated limits, or inconsistencies in flawsAndChanges, give field-by-field modification recommendations in suggestions, and provide a concise final filing checklist.',
       ]
         .filter(Boolean)
         .join('\n');

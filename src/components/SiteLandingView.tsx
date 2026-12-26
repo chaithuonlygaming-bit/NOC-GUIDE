@@ -2,18 +2,14 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
-  Droplets,
-  Flame,
   Globe,
   Loader2,
   Phone,
   Send,
   SlidersHorizontal,
   Square,
-  Trees,
   Zap,
 } from 'lucide-react';
-import { WALLPAPERS } from '../data/presets';
 import { INDIA_STATES, LANGUAGE_OPTIONS } from '../data/states';
 import {
   ActiveTab,
@@ -99,12 +95,6 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
 
   const surface = getSurfaceClasses(config);
   const brandName = config.displayName.trim() || 'Chaithu';
-  const isDark = config.colorMode === 'dark';
-
-  const heroImage =
-    isDark
-      ? WALLPAPERS.find((w) => w.id === 'obsidian-desk') ?? WALLPAPERS[0]
-      : WALLPAPERS.find((w) => w.id === 'minimal-studio') ?? WALLPAPERS[2];
 
   const handleStop = () => {
     abortRef.current?.abort();
@@ -240,8 +230,8 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 sm:py-12 space-y-14">
       {/* 1. Question-First Hero: Type Any Doubt & Get a Quick Tailored Answer Right Here */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-8 space-y-6">
+      <section className="space-y-6">
+        <div className="space-y-6">
           <div className="space-y-3">
             <p className={`text-xs font-medium tracking-wide ${surface.textSecondary}`}>
               Free · Unlimited · Fire Safety, Environment &amp; Pollution Control Boards
@@ -551,65 +541,6 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
             </div>
           )}
         </div>
-
-        {/* Right visual department quick-picker */}
-        <div
-          className={`lg:col-span-4 relative overflow-hidden app-radius border min-h-[340px] flex flex-col justify-end ${surface.border}`}
-          style={{ backgroundImage: heroImage.fallbackGradient }}
-        >
-          <img
-            src={heroImage.src}
-            alt="Minimal studio workspace for compliance reviews"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-            }}
-            className="absolute inset-0 h-full w-full object-cover"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/55 to-black/25" />
-
-          <div className="relative z-10 p-6 space-y-4">
-            <div className="text-xs font-medium text-white/75">
-              Strictly focused on three departments
-            </div>
-            <div className="divide-y divide-white/15 border-t border-white/15">
-              <button
-                type="button"
-                onClick={() => onOpenChecker('fire')}
-                className="flex w-full items-center justify-between py-3 text-left text-white transition-opacity hover:opacity-85"
-              >
-                <span className="flex items-center gap-2.5 text-sm font-medium">
-                  <Flame className="h-4 w-4 text-amber-400 shrink-0" />
-                  <span>01. Fire Safety &amp; Fire NOC</span>
-                </span>
-                <ArrowUpRight className="h-4 w-4 text-white/70 shrink-0" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenChecker('environment')}
-                className="flex w-full items-center justify-between py-3 text-left text-white transition-opacity hover:opacity-85"
-              >
-                <span className="flex items-center gap-2.5 text-sm font-medium">
-                  <Trees className="h-4 w-4 text-emerald-400 shrink-0" />
-                  <span>02. Environment Clearance</span>
-                </span>
-                <ArrowUpRight className="h-4 w-4 text-white/70 shrink-0" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenChecker('pcb')}
-                className="flex w-full items-center justify-between py-3 text-left text-white transition-opacity hover:opacity-85"
-              >
-                <span className="flex items-center gap-2.5 text-sm font-medium">
-                  <Droplets className="h-4 w-4 text-sky-400 shrink-0" />
-                  <span>03. Pollution Control Board (PCB)</span>
-                </span>
-                <ArrowUpRight className="h-4 w-4 text-white/70 shrink-0" />
-              </button>
-            </div>
-          </div>
-        </div>
       </section>
 
       {/* 2. Clear 4-Column Highlights Strip */}
@@ -824,26 +755,6 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
             <Phone className="h-3.5 w-3.5 shrink-0" />
             <span>Contact: 9160870203</span>
           </a>
-        </div>
-        <div className="flex flex-wrap items-center gap-5">
-          <button type="button" onClick={() => onNavigate('agent')} className={surface.textMutedHover}>
-            NOC Agent
-          </button>
-          <button type="button" onClick={() => onNavigate('checker')} className={surface.textMutedHover}>
-            Data Checker
-          </button>
-          <button type="button" onClick={() => onNavigate('portals')} className={surface.textMutedHover}>
-            State Portals
-          </button>
-          <button type="button" onClick={() => onNavigate('background')} className={surface.textMutedHover}>
-            Background
-          </button>
-          <button type="button" onClick={() => onNavigate('interface')} className={surface.textMutedHover}>
-            Interface
-          </button>
-          <button type="button" onClick={() => onNavigate('notes')} className={surface.textMutedHover}>
-            Personal Hub
-          </button>
         </div>
       </div>
     </div>

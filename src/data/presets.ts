@@ -64,9 +64,9 @@ export const WALLPAPERS: WallpaperOption[] = [
 export const GRADIENTS: GradientOption[] = [
   {
     id: 'slate-dusk',
-    name: 'Slate Dusk',
-    mood: 'Cool twilight blue',
-    css: 'linear-gradient(140deg, #0b1120 0%, #172554 52%, #1e293b 100%)',
+    name: 'Executive Navy',
+    mood: 'Deep corporate navy & steel blue',
+    css: 'radial-gradient(ellipse 80% 50% at 50% -15%, rgba(59, 130, 246, 0.22), transparent 65%), linear-gradient(160deg, #0b192c 0%, #102a43 52%, #0d2137 100%)',
     recommendedMode: 'dark',
   },
   {
@@ -85,9 +85,9 @@ export const GRADIENTS: GradientOption[] = [
   },
   {
     id: 'arctic-paper',
-    name: 'Arctic Paper',
-    mood: 'Crisp pale stone',
-    css: 'linear-gradient(135deg, #f8fafc 0%, #eef2f6 52%, #e2e8f0 100%)',
+    name: 'Executive Slate',
+    mood: 'Clean corporate light slate',
+    css: 'linear-gradient(180deg, #f8fafc 0%, #f1f5f9 55%, #e6edf5 100%)',
     recommendedMode: 'light',
   },
   {
@@ -161,21 +161,21 @@ export const FONT_PAIRS: FontPairOption[] = [
 
 export const DEFAULT_CONFIG: ThemeConfig = {
   displayName: 'Chaithu',
-  subtitle: 'Personal Workspace',
+  subtitle: 'Public Compliance Advisory',
   colorMode: 'dark',
-  interfaceStyle: 'frosted',
+  interfaceStyle: 'editorial',
   layoutMode: 'dashboard',
   fontPair: 'modern',
   radius: 'soft',
   accentId: 'cobalt',
-  backgroundKind: 'wallpaper',
-  backgroundId: 'alpine-dusk',
+  backgroundKind: 'gradient',
+  backgroundId: 'slate-dusk',
   customImageDataUrl: null,
   customImageUrl: '',
-  overlayDim: 48,
+  overlayDim: 0,
   blur: 0,
-  saturation: 105,
-  grain: true,
+  saturation: 100,
+  grain: false,
   clockFormat: '12h',
   showSeconds: false,
 };
@@ -202,7 +202,7 @@ Use this space for quick ideas, game notes, setup tweaks, or daily reminders. Ev
 export const BUILTIN_PRESETS: SavedPreset[] = [
   {
     id: 'preset-alpine',
-    name: 'Alpine Night',
+    name: 'Executive Navy',
     savedAt: 'Default',
     config: { ...DEFAULT_CONFIG },
   },

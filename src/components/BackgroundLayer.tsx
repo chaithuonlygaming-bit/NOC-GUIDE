@@ -91,9 +91,9 @@ export const BackgroundLayer: React.FC<BackgroundLayerProps> = ({ config }) => {
 
       {/* Subtle directional vignette for legibility */}
       {config.colorMode === 'dark' ? (
-        <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-transparent to-black/45" />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-black/25" />
       ) : (
-        <div className="absolute inset-0 bg-gradient-to-b from-white/25 via-transparent to-black/10" />
+        <div className="absolute inset-0 bg-gradient-to-b from-white/20 via-transparent to-black/8" />
       )}
 
       {/* Optional film grain texture */}

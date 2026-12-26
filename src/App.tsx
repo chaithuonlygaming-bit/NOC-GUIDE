@@ -445,29 +445,6 @@ export default function App() {
                   <span>Contact: 9160870203</span>
                 </a>
               </div>
-              <div className="flex flex-wrap items-center gap-4">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('background')}
-                  className={surface.textMutedHover}
-                >
-                  Background
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('interface')}
-                  className={surface.textMutedHover}
-                >
-                  Interface
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('notes')}
-                  className={surface.textMutedHover}
-                >
-                  Personal Hub
-                </button>
-              </div>
             </div>
           </footer>
         )}

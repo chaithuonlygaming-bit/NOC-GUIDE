@@ -14,7 +14,9 @@ import {
 } from '../types';
 
 const KEYS = {
-  config: 'chaithu_theme_config_v1',
+  config: 'chaithu_theme_config_v3',
+  legacyConfig: 'chaithu_theme_config_v2',
+  oldestConfig: 'chaithu_theme_config_v1',
   links: 'chaithu_quick_links_v1',
   tasks: 'chaithu_tasks_v1',
   notes: 'chaithu_notes_v1',
@@ -31,7 +33,18 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
 export function loadConfig(): ThemeConfig {
   try {
     const raw = localStorage.getItem(KEYS.config);
-    if (!raw) return DEFAULT_CONFIG;
+    if (!raw) {
+      // Preserve custom display name from legacy config while upgrading to Executive Navy
+      const legacyRaw =
+        localStorage.getItem(KEYS.legacyConfig) || localStorage.getItem(KEYS.oldestConfig);
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw) as Record<string, unknown>;
+        if (legacy && typeof legacy.displayName === 'string' && legacy.displayName.trim()) {
+          return { ...DEFAULT_CONFIG, displayName: legacy.displayName.trim() };
+        }
+      }
+      return DEFAULT_CONFIG;
+    }
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return DEFAULT_CONFIG;
 
@@ -527,24 +540,24 @@ export function getSurfaceClasses(config: ThemeConfig): {
   if (config.interfaceStyle === 'editorial') {
     return {
       panel: isDark
-        ? 'bg-zinc-950 border border-zinc-800'
-        : 'bg-white border border-zinc-200',
+        ? 'bg-[#0f2238]/90 backdrop-blur-sm border border-slate-600/40 shadow-[0_10px_28px_-14px_rgba(0,0,0,0.55)]'
+        : 'bg-white border border-slate-200 shadow-[0_1px_3px_rgba(15,23,42,0.05)]',
       panelMuted: isDark
-        ? 'bg-zinc-900 hover:bg-zinc-800/80 border border-zinc-800'
-        : 'bg-zinc-50 hover:bg-zinc-100 border border-zinc-200',
-      border: isDark ? 'border-zinc-800' : 'border-zinc-200',
-      textPrimary: isDark ? 'text-zinc-50' : 'text-zinc-950',
-      textSecondary: isDark ? 'text-zinc-300' : 'text-zinc-700',
-      textMuted: isDark ? 'text-zinc-400' : 'text-zinc-500',
+        ? 'bg-[#152d47]/80 hover:bg-[#1b3857] border border-slate-500/35'
+        : 'bg-slate-50 hover:bg-slate-100 border border-slate-200',
+      border: isDark ? 'border-slate-500/35' : 'border-slate-200',
+      textPrimary: isDark ? 'text-slate-50' : 'text-slate-950',
+      textSecondary: isDark ? 'text-slate-200' : 'text-slate-700',
+      textMuted: isDark ? 'text-slate-400' : 'text-slate-500',
       textMutedHover: isDark
-        ? 'text-zinc-400 hover:text-zinc-50'
-        : 'text-zinc-500 hover:text-zinc-950',
+        ? 'text-slate-300 hover:text-white'
+        : 'text-slate-500 hover:text-slate-950',
       input: isDark
-        ? 'bg-zinc-900 border border-zinc-700 text-zinc-50 placeholder:text-zinc-500 focus:border-zinc-500'
-        : 'bg-zinc-50 border border-zinc-300 text-zinc-950 placeholder:text-zinc-500 focus:border-zinc-500',
+        ? 'bg-[#091524]/85 border border-slate-500/45 text-slate-50 placeholder:text-slate-400 focus:border-blue-400'
+        : 'bg-slate-50 border border-slate-300 text-slate-950 placeholder:text-slate-500 focus:border-blue-500',
       headerBg: isDark
-        ? 'bg-zinc-950 border-b border-zinc-800'
-        : 'bg-white border-b border-zinc-200',
+        ? 'bg-[#0b192c]/90 backdrop-blur-md border-b border-slate-500/30'
+        : 'bg-white/95 backdrop-blur-md border-b border-slate-200',
     };
   }
 

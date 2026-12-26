@@ -278,8 +278,8 @@ export const GovtOrdersView: React.FC<GovtOrdersViewProps> = ({
             Government Orders &amp; Notifications
           </h1>
           <p className={`text-sm ${surface.textSecondary}`}>
-            Central and state legal orders covering Fire Safety &amp; NOC, Environment Clearance,
-            and Pollution Control Board (PCB) compliance ({counts.total} orders indexed).
+            Central Acts/Rules and state-specific orders for all 37 states &amp; UTs covering Fire
+            Safety &amp; NOC, Environment Clearance, and Pollution Control Board (PCB) ({counts.total} orders indexed).
           </p>
         </div>
 

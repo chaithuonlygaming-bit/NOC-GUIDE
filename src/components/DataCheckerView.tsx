@@ -42,10 +42,12 @@ import {
 } from '../utils/storage';
 import {
   buildFallbackComplianceReport,
+  calculateCheckGainPct,
   computeNocPredictionScore,
   extractReadableTextFromBase64,
 } from '../utils/nocEvaluator';
 import governmentLimitsData from '../../backend/data/governmentLimits.json';
+import officialPortalsData from '../../backend/data/officialPortals.json';
 
 interface DataCheckerViewProps {
   config: ThemeConfig;
@@ -968,13 +970,95 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         : ['fire', 'environment', 'pcb'];
     return keys.map((key) => {
       const dept = governmentLimitsData.departments[key];
+      const stateEntry = officialPortalsData.portalDirectory.find(
+        (p) => p.state.toLowerCase() === selectedState.toLowerCase() && p.department === key
+      );
       return {
         key,
-        authority: dept.authority.replace(/State Pollution Control Board/i, `${selectedState} PCB`),
+        authority: stateEntry?.authority
+          ? `${stateEntry.authority} · ${dept.authority}`
+          : dept.authority.replace(/State Pollution Control Board/i, `${selectedState} PCB`),
         limits: dept.limits,
       };
     });
   }, [domain, report?.domain, selectedState]);
+  const threeDeptAuthorities = useMemo(() => {
+    const centralFallback: Record<'fire' | 'environment' | 'pcb', { authority: string; url: string }> = {
+      fire: {
+        authority: 'Bureau of Indian Standards (NBC Part 4 Fire Safety)',
+        url: 'https://www.bis.gov.in',
+      },
+      environment: {
+        authority: 'MoEFCC PARIVESH Portal (Environment Clearance)',
+        url: 'https://parivesh.nic.in',
+      },
+      pcb: {
+        authority: 'Central Pollution Control Board (CPCB)',
+        url: 'https://cpcb.nic.in',
+      },
+    };
+    const out = {} as Record<
+      'fire' | 'environment' | 'pcb',
+      { stateName: string; stateUrl: string; centralName: string; centralUrl: string; norm: string }
+    >;
+    for (const key of ['fire', 'environment', 'pcb'] as const) {
+      const stateEntry = officialPortalsData.portalDirectory.find(
+        (p) => p.state.toLowerCase() === selectedState.toLowerCase() && p.department === key
+      );
+      const centralEntry = officialPortalsData.centralPortals.find((p) => p.department === key);
+      out[key] = {
+        stateName:
+          stateEntry?.authority ||
+          (key === 'fire'
+            ? `${selectedState} Fire & Emergency Services`
+            : key === 'environment'
+              ? `SEIAA ${selectedState}`
+              : `${selectedState} Pollution Control Board`),
+        stateUrl: stateEntry?.url || centralFallback[key].url,
+        centralName: centralEntry?.authority || centralFallback[key].authority,
+        centralUrl: centralEntry?.url || centralFallback[key].url,
+        norm: stateEntry?.applicableNorms?.[0] || governmentLimitsData.departments[key].authority,
+      };
+    }
+    return out;
+  }, [selectedState]);
+  const normalizedThreeDeptVerdicts = useMemo(() => {
+    if (!report) return [];
+    const existing = Array.isArray(report.departmentVerdicts) ? report.departmentVerdicts : [];
+    return (['fire', 'environment', 'pcb'] as const).map((deptKey) => {
+      const found = existing.find((d) => d.department === deptKey);
+      if (found) return found;
+      const auth = threeDeptAuthorities[deptKey];
+      return {
+        department: deptKey,
+        verdict: 'More Details Needed' as const,
+        answer: `Add specific ${deptKey === 'fire' ? 'height, setback, staircase & tank' : deptKey === 'environment' ? 'built-up area, green belt, STP & RWH' : 'effluent pH/BOD/COD, ETP & DG stack'} details to evaluate against ${auth.stateName} and ${auth.centralName}.`,
+        topImprovement:
+          deptKey === 'fire'
+            ? 'Confirm 6 m fire driveway, 2 staircases >= 1.5 m, static fire water tank & sprinklers.'
+            : deptKey === 'environment'
+              ? 'Verify 20,000 sq.m EC threshold, green belt (>= 15% urban / 33% industrial) & full STP.'
+              : 'Verify pH 5.5–9.0, BOD <= 30, COD <= 250, TSS <= 100, O&G <= 10 mg/L & DG stack.',
+      };
+    });
+  }, [report, threeDeptAuthorities]);
+  const improvementGains = useMemo(() => {
+    if (!report || !Array.isArray(report.checks)) return [];
+    return report.checks
+      .map((item, idx) => ({
+        item,
+        gainPct: calculateCheckGainPct(
+          report.checks,
+          idx,
+          report.flawsAndChanges || [],
+          normalizedThreeDeptVerdicts,
+          activeVerdict || undefined
+        ),
+      }))
+      .filter((entry) => entry.item.status !== 'Compliant' && entry.gainPct > 0)
+      .sort((a, b) => b.gainPct - a.gainPct)
+      .slice(0, 6);
+  }, [activeVerdict, normalizedThreeDeptVerdicts, report]);
   const yesNoShort =
     activeVerdict === 'Likely Eligible'
       ? 'YES — Likely to Get NOC'
@@ -1956,33 +2040,46 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 </section>
               )}
 
-              {/* All Three Departments — NOC Status */}
-              {activeDepartmentVerdicts.length > 0 && (
+              {/* All Three Departments — NOC Status (State Authority + Central Board) */}
+              {normalizedThreeDeptVerdicts.length > 0 && (
                 <section className="space-y-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
                     <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                      NOC Status Across All Three Departments
+                      All Three Departments — {selectedState} State Authority &amp; Central Board
                     </h3>
                     <span className={`text-xs ${surface.textMuted}`}>
-                      Fire Safety · Environment Clearance · Pollution Control Board (PCB)
+                      Exact NOC % · Whether Eligible · Where to Improve
                     </span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
-                    {activeDepartmentVerdicts.map((dv) => {
+                    {normalizedThreeDeptVerdicts.map((dv) => {
                       const dInfo = deptMeta(dv.department);
                       const vInfo = verdictMeta(dv.verdict);
+                      const authInfo = threeDeptAuthorities[dv.department];
                       const deptPct =
-                        dv.nocPercentage ?? activeScore?.departmentPercentages[dv.department];
+                        dv.nocPercentage ??
+                        activeScore?.departmentPercentages[dv.department] ??
+                        (dv.verdict === 'Likely Eligible'
+                          ? 84
+                          : dv.verdict === 'Not Eligible Yet'
+                            ? 28
+                            : dv.verdict === 'Needs Improvements'
+                              ? 54
+                              : 32);
                       const deptBarColor =
-                        deptPct === undefined
-                          ? '#94a3b8'
-                          : deptPct >= 80
-                            ? '#10b981'
-                            : deptPct >= 60
-                              ? '#0ea5e9'
-                              : deptPct >= 40
-                                ? '#f59e0b'
-                                : '#f43f5e';
+                        deptPct >= 80
+                          ? '#10b981'
+                          : deptPct >= 60
+                            ? '#0ea5e9'
+                            : deptPct >= 40
+                              ? '#f59e0b'
+                              : '#f43f5e';
+                      const deptYesNo =
+                        dv.verdict === 'Likely Eligible'
+                          ? 'YES'
+                          : dv.verdict === 'Not Eligible Yet'
+                            ? 'NO'
+                            : 'CONDITIONAL';
                       return (
                         <div
                           key={dv.department}
@@ -1998,28 +2095,53 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                                   {dInfo.title}
                                 </h4>
                               </div>
-                              {deptPct !== undefined && (
-                                <span
-                                  className={`text-sm font-bold tabular-nums shrink-0 ${vInfo.text}`}
-                                >
-                                  {deptPct}%
-                                </span>
-                              )}
+                              <span
+                                className={`text-base font-bold tabular-nums shrink-0 ${vInfo.text}`}
+                              >
+                                {deptPct}%
+                              </span>
                             </div>
-                            <span
-                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${vInfo.badge}`}
-                            >
-                              {vInfo.icon}
-                              <span>{dv.verdict}</span>
-                            </span>
-                            {deptPct !== undefined && (
-                              <div className="h-1.5 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
-                                <div
-                                  className="h-full"
-                                  style={{ width: `${deptPct}%`, backgroundColor: deptBarColor }}
-                                />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${vInfo.badge}`}
+                              >
+                                {vInfo.icon}
+                                <span>{deptYesNo} · {dv.verdict}</span>
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
+                              <div
+                                className="h-full"
+                                style={{ width: `${deptPct}%`, backgroundColor: deptBarColor }}
+                              />
+                            </div>
+                            <div className={`text-[11px] space-y-1 p-2.5 app-radius-sm border ${surface.border} ${surface.panelMuted}`}>
+                              <div>
+                                <span className={`font-semibold ${surface.textPrimary}`}>State Authority: </span>
+                                <a
+                                  href={authInfo.stateUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="accent-text hover:underline"
+                                >
+                                  {authInfo.stateName}
+                                </a>
                               </div>
-                            )}
+                              <div>
+                                <span className={`font-semibold ${surface.textPrimary}`}>Central Board: </span>
+                                <a
+                                  href={authInfo.centralUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="hover:underline"
+                                >
+                                  {authInfo.centralName}
+                                </a>
+                              </div>
+                              <div className={surface.textMuted}>
+                                Norm: {authInfo.norm}
+                              </div>
+                            </div>
                             <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
                               {dv.answer}
                             </p>
@@ -2029,7 +2151,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                               className={`pt-2.5 border-t text-xs leading-relaxed ${surface.border}`}
                             >
                               <span className="font-semibold accent-text block mb-0.5">
-                                Key improvement to get NOC
+                                Area to improve to get NOC
                               </span>
                               <span className={surface.textPrimary}>{dv.topImprovement}</span>
                             </div>
@@ -2041,30 +2163,76 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 </section>
               )}
 
-              {/* What to Improve to Get Your NOC */}
-              {activeImprovements.length > 0 && (
-                <section className={`p-6 app-radius space-y-3.5 ${surface.panel}`}>
-                  <div className="space-y-0.5">
-                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                      What Can Be Improved to Get Your NOC
-                    </h3>
-                    <p className={`text-xs ${surface.textMuted}`}>
-                      Actionable changes prioritized from the details you submitted.
-                    </p>
+              {/* What to Improve to Get Your NOC (+ Estimated % Gain) */}
+              {(activeImprovements.length > 0 || improvementGains.length > 0) && (
+                <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                        Where to Improve to Increase Your NOC Percentage
+                      </h3>
+                      <p className={`text-xs ${surface.textMuted}`}>
+                        Priority areas based on {selectedState} State Authority and Central Board standards, ranked by estimated score gain.
+                      </p>
+                    </div>
+                    {activePotentialPct > activePercentage && (
+                      <span className="text-xs font-semibold tabular-nums text-emerald-500">
+                        Current {activePercentage}% → Potential up to {activePotentialPct}%
+                      </span>
+                    )}
                   </div>
-                  <ol className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {activeImprovements.map((item, idx) => (
-                      <li
-                        key={idx}
-                        className={`flex items-start gap-3 p-3.5 app-radius-sm text-sm ${surface.panelMuted}`}
-                      >
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-[11px] font-semibold app-radius-sm accent-bg tabular-nums">
-                          {idx + 1}
-                        </span>
-                        <span className={`leading-relaxed ${surface.textPrimary}`}>{item}</span>
-                      </li>
-                    ))}
-                  </ol>
+
+                  {improvementGains.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className={`border-b ${surface.border} ${surface.textMuted}`}>
+                            <th className="py-2 pr-4 font-medium">Area to Improve</th>
+                            <th className="py-2 pr-4 font-medium">Your Value</th>
+                            <th className="py-2 pr-4 font-medium">Target Authority Limit</th>
+                            <th className="py-2 font-medium text-right whitespace-nowrap">Est. Lift</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                          {improvementGains.map((g, idx) => (
+                            <tr key={`${g.item.parameter}-${idx}`} className="align-top">
+                              <td className={`py-2.5 pr-4 font-medium ${surface.textPrimary}`}>
+                                {g.item.parameter}
+                                <span className={`block text-[11px] font-normal ${surface.textMuted}`}>
+                                  {g.item.reference}
+                                </span>
+                              </td>
+                              <td className={`py-2.5 pr-4 tabular-nums ${surface.textSecondary}`}>
+                                {g.item.submittedValue}
+                              </td>
+                              <td className={`py-2.5 pr-4 tabular-nums ${surface.textSecondary}`}>
+                                {g.item.governmentStandard}
+                              </td>
+                              <td className="py-2.5 text-right whitespace-nowrap font-bold tabular-nums text-emerald-500">
+                                +{g.gainPct}%
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {activeImprovements.length > 0 && (
+                    <ol className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      {activeImprovements.map((item, idx) => (
+                        <li
+                          key={idx}
+                          className={`flex items-start gap-3 p-3.5 app-radius-sm text-sm ${surface.panelMuted}`}
+                        >
+                          <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-[11px] font-semibold app-radius-sm accent-bg tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <span className={`leading-relaxed ${surface.textPrimary}`}>{item}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
                 </section>
               )}
 

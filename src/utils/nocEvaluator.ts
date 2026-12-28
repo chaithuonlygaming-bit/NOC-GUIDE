@@ -215,9 +215,15 @@ export function computeNocPredictionScore(
         dp = 40;
       }
       departmentPercentages[dept] = dp;
-    } else if (dv && dv.verdict !== 'More Details Needed') {
+    } else if (dv) {
       departmentPercentages[dept] =
-        dv.verdict === 'Likely Eligible' ? 84 : dv.verdict === 'Not Eligible Yet' ? 28 : 54;
+        dv.verdict === 'Likely Eligible'
+          ? 84
+          : dv.verdict === 'Not Eligible Yet'
+            ? 28
+            : dv.verdict === 'Needs Improvements'
+              ? 54
+              : 32;
     }
   }
 
@@ -228,6 +234,26 @@ export function computeNocPredictionScore(
     scoreBreakdown,
     departmentPercentages,
   };
+}
+
+/**
+ * Estimates the exact overall NOC percentage gain if a single flagged check is upgraded to Compliant.
+ */
+export function calculateCheckGainPct(
+  checks: ComplianceCheckItem[],
+  checkIndex: number,
+  flaws: ComplianceFlawItem[] = [],
+  departmentVerdicts: DepartmentNocVerdict[] = [],
+  fallbackVerdict?: ComplianceReport['nocVerdict']
+): number {
+  const target = checks[checkIndex];
+  if (!target || target.status === 'Compliant') return 0;
+  const current = computeNocPredictionScore(checks, departmentVerdicts, flaws, fallbackVerdict).nocPercentage;
+  const upgraded = checks.map((c, idx) =>
+    idx === checkIndex ? { ...c, status: 'Compliant' as const } : c
+  );
+  const next = computeNocPredictionScore(upgraded, departmentVerdicts, flaws, fallbackVerdict).nocPercentage;
+  return Math.max(0, next - current);
 }
 
 function formatFileSize(bytes?: number): string {
@@ -1243,13 +1269,13 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
               : 'More Details Needed',
       answer:
         fireGaps > 0
-          ? `Against NBC 2016 Part 4 & ${jurisdiction} fire norms: ${fireIssues.join(' ')}`
+          ? `Against ${jurisdiction} Fire Services & Central BIS NBC 2016 Part 4: ${fireIssues.join(' ')}`
           : fireOk > 0
-            ? 'All readable Fire Safety parameters checked meet baseline NBC 2016 Part 4 limits.'
-            : 'Upload or type building height, setbacks, staircase count/width, and fire water tank size for a Fire NOC prediction.',
+            ? `All readable Fire Safety parameters meet baseline ${jurisdiction} Fire Services & BIS NBC 2016 Part 4 limits.`
+            : `Add building height, setbacks, staircase count/width, and fire water tank size for a high-confidence ${jurisdiction} Fire NOC score.`,
       topImprovement:
         fireIssues[0] ||
-        'Confirm 6 m fire tender setback, 2 staircases >= 1.5 m (for >= 15 m), static fire tank, and sprinklers.',
+        'Confirm 6 m fire tender setback, 2 staircases >= 1.5 m (for >= 15 m), static fire tank, and automatic sprinklers.',
     },
     {
       department: 'environment',
@@ -1263,10 +1289,10 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
               : 'More Details Needed',
       answer:
         envGaps > 0
-          ? `Against MoEFCC / SEIAA EIA 2006 norms: ${envIssues.join(' ')}`
+          ? `Against ${jurisdiction} SEIAA/SEAC & Central MoEFCC EIA 2006 norms: ${envIssues.join(' ')}`
           : envOk > 0
-            ? 'All readable Environment Clearance parameters checked meet baseline MoEFCC/SEIAA norms.'
-            : 'Add total built-up area, plot area, green belt %, STP capacity, and rainwater harvesting details for an EC prediction.',
+            ? `All readable Environment parameters meet baseline ${jurisdiction} SEIAA & Central MoEFCC EIA 2006 norms.`
+            : `Add built-up area, plot area, green belt %, STP capacity, and RWH pits for a high-confidence ${jurisdiction} EC score.`,
       topImprovement:
         envIssues[0] ||
         'Verify Item 8(a) 20,000 sq.m EC threshold, green belt ratio (>= 15% urban / 33% industrial), and full-capacity STP.',
@@ -1283,10 +1309,10 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
               : 'More Details Needed',
       answer:
         pcbGaps > 0
-          ? `Against CPCB / EPA Schedule VI norms: ${pcbIssues.join(' ')}`
+          ? `Against ${jurisdiction} PCB/SPCB & Central CPCB EPA Schedule VI norms: ${pcbIssues.join(' ')}`
           : pcbOk > 0
-            ? 'All readable effluent and emission parameters checked meet baseline CPCB/SPCB discharge limits.'
-            : 'Add industry activity, effluent test readings (pH, BOD, COD, TSS, O&G), ETP size, and DG kVA/stack height for a PCB prediction.',
+            ? `All readable effluent/emission parameters meet baseline ${jurisdiction} PCB & Central CPCB discharge limits.`
+            : `Add industry category, effluent readings (pH, BOD, COD, TSS, O&G), ETP size, and DG stack height for a high-confidence ${jurisdiction} PCB score.`,
       topImprovement:
         pcbIssues[0] ||
         'Confirm Red/Orange/Green/White category, CTE/CTO filing, and CPCB Schedule VI discharge compliance.',

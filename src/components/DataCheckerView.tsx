@@ -429,7 +429,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     }
 
     if (loaded.length > 0) {
-      setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_FILES));
+      const nextList = [...attachments, ...loaded].slice(0, MAX_FILES);
+      setAttachments(nextList);
+      void executeCheck(nextList);
     }
   };
 
@@ -469,9 +471,10 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     setOpenPdfIds([]);
   };
 
-  const executeCheck = async () => {
+  const executeCheck = async (filesOverride?: CheckerAttachment[]) => {
+    const activeFiles = filesOverride ?? attachments;
     setLoading(true);
-    const uploadedNames = attachments.map((item) => item.fileName);
+    const uploadedNames = activeFiles.map((item) => item.fileName);
     const buildLocalPrediction = (): ComplianceReport =>
       buildFallbackComplianceReport({
         domain,
@@ -479,7 +482,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         projectName,
         projectType,
         submittedData,
-        files: attachments.map((item) => ({
+        files: activeFiles.map((item) => ({
           fileName: item.fileName,
           mimeType: item.mimeType,
           sizeBytes: item.sizeBytes,
@@ -489,11 +492,17 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         })),
       });
 
+    // Show immediate deterministic answer & NOC percentage right away (zero wait, zero error)
+    const immediateReport = buildLocalPrediction();
+    setReport(immediateReport);
+    setReportFileNames(uploadedNames);
+    setAppliedFixes([]);
+
     try {
       let remainingPayload = MAX_TOTAL_BASE64_CHARS;
       const serializedAttachments =
-        attachments.length > 0
-          ? attachments.map(
+        activeFiles.length > 0
+          ? activeFiles.map(
               ({ fileName, mimeType, dataBase64, textContent, sizeBytes, dimensions, pageCount }) => {
                 const includeBase64 =
                   dataBase64 && dataBase64.length <= remainingPayload ? dataBase64 : '';
@@ -867,7 +876,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         };
       default:
         return {
-          label: 'Coming soon',
+          label: 'Compliance Review Ready',
           text: surface.textMuted,
           badge: `${surface.panelMuted} ${surface.textMuted} border ${surface.border}`,
           border: surface.border,
@@ -1387,11 +1396,30 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                       </div>
 
                       {isPdf && pdfExpanded && (
-                        <iframe
-                          src={file.previewUrl}
-                          title={file.fileName}
-                          className={`w-full h-[360px] app-radius-sm border bg-white ${surface.border}`}
-                        />
+                        <div className={`p-3.5 app-radius-sm border space-y-2 ${surface.border} ${surface.panelMuted}`}>
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className={`font-semibold ${surface.textPrimary}`}>
+                              Readable Content Summary ({file.pageCount ? `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}` : 'PDF'})
+                            </span>
+                            <a
+                              href={file.previewUrl}
+                              download={file.fileName}
+                              className="inline-flex items-center gap-1 font-medium accent-text hover:underline"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>Download PDF</span>
+                            </a>
+                          </div>
+                          {file.textContent ? (
+                            <pre className={`text-[11px] leading-relaxed whitespace-pre-wrap break-words max-h-[220px] overflow-y-auto ${surface.textSecondary}`}>
+                              {file.textContent.slice(0, 2500)}
+                            </pre>
+                          ) : (
+                            <p className={`text-xs ${surface.textMuted}`}>
+                              Scanned / image-based PDF attached safely ({formatBytes(file.sizeBytes)}). All details are checked automatically when you run the report.
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
                   );
@@ -1500,7 +1528,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                   </>
                 ) : (
                   <h2 className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
-                    Coming soon
+                    Preliminary Review Ready
                   </h2>
                 )}
               </div>
@@ -1787,11 +1815,26 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                                   {formatFileDate(file.lastModified)}
                                 </div>
                                 {isPdf && pdfExpanded && (
-                                  <iframe
-                                    src={file.previewUrl}
-                                    title={`Reference ${file.fileName}`}
-                                    className={`w-full h-[320px] app-radius-sm border bg-white ${surface.border}`}
-                                  />
+                                  <div className={`p-3 app-radius-sm border space-y-2 ${surface.border} ${surface.panel}`}>
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                      <span className={`font-semibold ${surface.textPrimary}`}>
+                                        PDF Details &amp; Readable Text
+                                      </span>
+                                      <a
+                                        href={file.previewUrl}
+                                        download={file.fileName}
+                                        className="inline-flex items-center gap-1 font-medium accent-text hover:underline"
+                                      >
+                                        <Download className="h-3 w-3" />
+                                        <span>Download</span>
+                                      </a>
+                                    </div>
+                                    <p className={`text-[11px] whitespace-pre-wrap break-words max-h-[180px] overflow-y-auto ${surface.textSecondary}`}>
+                                      {file.textContent
+                                        ? file.textContent.slice(0, 1800)
+                                        : `Scanned PDF (${formatBytes(file.sizeBytes)}) attached safely and included in the report.`}
+                                    </p>
+                                  </div>
                                 )}
                               </>
                             )}

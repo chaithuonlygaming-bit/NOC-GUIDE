@@ -9,6 +9,7 @@ import { GoogleGenAI } from '@google/genai';
 import {
   buildFallbackComplianceReport,
   buildFallbackDrawingReport,
+  computeNocPredictionScore,
   extractReadableTextFromBase64,
 } from './src/utils/nocEvaluator.ts';
 
@@ -705,20 +706,59 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
   const predictionConfidence: 'High' | 'Medium' | 'Preliminary' =
     measuredCount >= 3 ? 'High' : measuredCount >= 1 ? 'Medium' : 'Preliminary';
 
+  const typedChecks = checks as Array<{
+    parameter: string;
+    submittedValue: string;
+    governmentStandard: string;
+    status: 'Compliant' | 'Gap' | 'Missing' | 'Review';
+    reference: string;
+  }>;
+  const typedFlaws = flawsAndChanges as Array<{
+    issue: string;
+    severity: 'High' | 'Medium' | 'Low';
+    impact: string;
+  }>;
+  const typedDeptVerdicts = departmentVerdicts as Array<{
+    department: 'fire' | 'environment' | 'pcb';
+    verdict: 'Likely Eligible' | 'Needs Improvements' | 'Not Eligible Yet' | 'More Details Needed';
+    nocPercentage?: number;
+    answer: string;
+    topImprovement: string;
+  }>;
+  const typedVerdict = nocVerdict as
+    | 'Likely Eligible'
+    | 'Needs Improvements'
+    | 'Not Eligible Yet'
+    | 'Out of Scope';
+  const score = computeNocPredictionScore(
+    typedChecks,
+    typedDeptVerdicts,
+    typedFlaws,
+    typedVerdict
+  );
+  const scoredDeptVerdicts = typedDeptVerdicts.map((dv) => ({
+    ...dv,
+    nocPercentage: score.departmentPercentages[dv.department],
+  }));
+
   return {
     scopeStatus: allowedScope,
     domain,
     readinessLevel,
     nocVerdict,
+    nocPercentage: score.nocPercentage,
+    nocChanceLabel: score.nocChanceLabel,
+    potentialPercentageAfterFixes: score.potentialPercentageAfterFixes,
+    scoreBreakdown: score.scoreBreakdown,
     verdictHeadline: str(
       raw.verdictHeadline,
       nocVerdict === 'Likely Eligible'
-        ? 'Likely to get NOC based on government authority limits'
+        ? `${score.nocPercentage}% NOC Approval Chance — Likely to get NOC based on government limits`
         : nocVerdict === 'Not Eligible Yet'
-          ? 'Unlikely to get NOC right now — major gaps found'
+          ? `${score.nocPercentage}% NOC Approval Chance — Major gaps against government limits`
           : nocVerdict === 'Out of Scope'
             ? 'Coming soon'
-            : 'Needs improvements before applying for NOC'
+            : `${score.nocPercentage}% NOC Approval Chance — Improvements needed before filing`
     ),
     verdictExplanation: str(raw.verdictExplanation, str(raw.summary, 'Compliance review completed.')),
     predictionConfidence,
@@ -727,7 +767,7 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
       'BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI'
     ),
     improvementsToGetNoc,
-    departmentVerdicts,
+    departmentVerdicts: scoredDeptVerdicts,
     extractedDetails,
     summary: str(raw.summary, 'Compliance review completed.'),
     checks,

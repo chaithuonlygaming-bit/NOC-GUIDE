@@ -112,6 +112,7 @@ export type NocVerdictStatus =
 export interface DepartmentNocVerdict {
   department: 'fire' | 'environment' | 'pcb';
   verdict: 'Likely Eligible' | 'Needs Improvements' | 'Not Eligible Yet' | 'More Details Needed';
+  nocPercentage?: number;
   answer: string;
   topImprovement: string;
 }
@@ -127,6 +128,10 @@ export interface ComplianceReport {
   domain: 'fire' | 'environment' | 'pcb' | 'mixed' | 'out_of_scope';
   readinessLevel: 'Ready for Filing' | 'Needs Revisions' | 'Major Gaps Found' | 'Out of Scope';
   nocVerdict?: NocVerdictStatus;
+  nocPercentage?: number;
+  nocChanceLabel?: string;
+  potentialPercentageAfterFixes?: number;
+  scoreBreakdown?: string;
   verdictHeadline?: string;
   verdictExplanation?: string;
   predictionConfidence?: 'High' | 'Medium' | 'Preliminary';

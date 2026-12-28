@@ -42,6 +42,7 @@ import {
 } from '../utils/storage';
 import {
   buildFallbackComplianceReport,
+  computeNocPredictionScore,
   extractReadableTextFromBase64,
 } from '../utils/nocEvaluator';
 
@@ -519,14 +520,30 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           : localFallback.extractedDetails || [];
       const checks =
         Array.isArray(raw.checks) && raw.checks.length > 0 ? raw.checks : localFallback.checks;
+      const flawsAndChanges = Array.isArray(raw.flawsAndChanges) ? raw.flawsAndChanges : [];
+      const deptVerdictsRaw =
+        Array.isArray(raw.departmentVerdicts) && raw.departmentVerdicts.length > 0
+          ? raw.departmentVerdicts
+          : localFallback.departmentVerdicts || [];
+      const finalVerdict =
+        raw.nocVerdict && raw.nocVerdict !== 'Out of Scope'
+          ? raw.nocVerdict
+          : localFallback.nocVerdict;
+      const computedScore = computeNocPredictionScore(
+        checks,
+        deptVerdictsRaw,
+        flawsAndChanges,
+        finalVerdict
+      );
       const nextReport: ComplianceReport = {
         scopeStatus: effectiveScope,
         domain: raw.domain || localFallback.domain,
         readinessLevel: raw.readinessLevel || localFallback.readinessLevel,
-        nocVerdict:
-          raw.nocVerdict && raw.nocVerdict !== 'Out of Scope'
-            ? raw.nocVerdict
-            : localFallback.nocVerdict,
+        nocVerdict: finalVerdict,
+        nocPercentage: computedScore.nocPercentage,
+        nocChanceLabel: computedScore.nocChanceLabel,
+        potentialPercentageAfterFixes: computedScore.potentialPercentageAfterFixes,
+        scoreBreakdown: computedScore.scoreBreakdown,
         verdictHeadline:
           typeof raw.verdictHeadline === 'string' && raw.verdictHeadline.trim() && raw.verdictHeadline !== 'Coming soon'
             ? raw.verdictHeadline
@@ -544,17 +561,17 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           Array.isArray(raw.improvementsToGetNoc) && raw.improvementsToGetNoc.length > 0
             ? raw.improvementsToGetNoc
             : localFallback.improvementsToGetNoc,
-        departmentVerdicts:
-          Array.isArray(raw.departmentVerdicts) && raw.departmentVerdicts.length > 0
-            ? raw.departmentVerdicts
-            : localFallback.departmentVerdicts,
+        departmentVerdicts: deptVerdictsRaw.map((dv) => ({
+          ...dv,
+          nocPercentage: dv.nocPercentage ?? computedScore.departmentPercentages[dv.department],
+        })),
         extractedDetails,
         summary:
           typeof raw.summary === 'string' && raw.summary.trim()
             ? raw.summary
             : localFallback.summary,
         checks,
-        flawsAndChanges: Array.isArray(raw.flawsAndChanges) ? raw.flawsAndChanges : [],
+        flawsAndChanges,
         suggestions: Array.isArray(raw.suggestions) ? raw.suggestions : [],
         checklist:
           Array.isArray(raw.checklist) && raw.checklist.length > 0
@@ -647,6 +664,15 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const formatReportText = (r: ComplianceReport): string => {
     const overallVerdict = deriveVerdict(r);
     const improvements = deriveImprovements(r);
+    const exportScore = computeNocPredictionScore(
+      r.checks || [],
+      r.departmentVerdicts || [],
+      r.flawsAndChanges || [],
+      overallVerdict
+    );
+    const pct = r.nocPercentage ?? exportScore.nocPercentage;
+    const band = r.nocChanceLabel ?? exportScore.nocChanceLabel;
+    const afterFixes = r.potentialPercentageAfterFixes ?? exportScore.potentialPercentageAfterFixes;
     const lines: string[] = [
       `NOC ELIGIBILITY & COMPLIANCE REPORT`,
       `Project: ${projectName || 'Not specified'}`,
@@ -656,6 +682,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         ? [`Files Checked (${reportFileNames.length}): ${reportFileNames.join(', ')}`]
         : []),
       `NOC Eligibility Verdict: ${overallVerdict}`,
+      `Predicted NOC Approval Chance: ${pct}% (${band})`,
+      ...(afterFixes > pct ? [`Estimated Chance After Fixes: Up to ${afterFixes}%`] : []),
+      `Scoring Basis: ${r.scoreBreakdown ?? exportScore.scoreBreakdown}`,
       `Readiness: ${r.readinessLevel}`,
       '',
       `ANSWER BASED ON YOUR PROVIDED DETAILS`,
@@ -853,6 +882,41 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const activeImprovements = report ? deriveImprovements(report) : [];
   const activeDepartmentVerdicts =
     report && Array.isArray(report.departmentVerdicts) ? report.departmentVerdicts : [];
+  const activeScore = report
+    ? computeNocPredictionScore(
+        report.checks || [],
+        activeDepartmentVerdicts,
+        report.flawsAndChanges || [],
+        activeVerdict || undefined
+      )
+    : null;
+  const activePercentage = report ? (report.nocPercentage ?? activeScore?.nocPercentage ?? 0) : 0;
+  const activeChanceLabel =
+    report?.nocChanceLabel ?? activeScore?.nocChanceLabel ?? 'Conditional Chance';
+  const activePotentialPct =
+    report?.potentialPercentageAfterFixes ??
+    activeScore?.potentialPercentageAfterFixes ??
+    activePercentage;
+  const activeScoreBreakdown = report?.scoreBreakdown ?? activeScore?.scoreBreakdown ?? '';
+  const pctStrokeColor =
+    activePercentage >= 80
+      ? '#10b981'
+      : activePercentage >= 60
+        ? '#0ea5e9'
+        : activePercentage >= 40
+          ? '#f59e0b'
+          : '#f43f5e';
+  const pctTextColor =
+    activePercentage >= 80
+      ? 'text-emerald-500'
+      : activePercentage >= 60
+        ? 'text-sky-500'
+        : activePercentage >= 40
+          ? 'text-amber-500'
+          : 'text-rose-500';
+  const ringRadius = 40;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - Math.max(0, Math.min(100, activePercentage)) / 100);
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
@@ -1422,7 +1486,77 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             </div>
 
             {report.scopeStatus === 'IN_SCOPE' ? (
-              <div className="space-y-3 pt-2 border-t border-black/10 dark:border-white/10">
+              <div className="space-y-4 pt-3 border-t border-black/10 dark:border-white/10">
+                {/* Predicted NOC Approval Percentage Gauge */}
+                <div
+                  className={`flex flex-col sm:flex-row sm:items-center gap-5 p-4 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
+                >
+                  <div className="relative h-24 w-24 shrink-0 self-start sm:self-center">
+                    <svg viewBox="0 0 100 100" className="h-24 w-24 -rotate-90" aria-hidden="true">
+                      <circle
+                        cx="50"
+                        cy="50"
+                        r={ringRadius}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="9"
+                        className="opacity-15"
+                      />
+                      <circle
+                        cx="50"
+                        cy="50"
+                        r={ringRadius}
+                        fill="none"
+                        stroke={pctStrokeColor}
+                        strokeWidth="9"
+                        strokeLinecap="round"
+                        strokeDasharray={ringCircumference}
+                        strokeDashoffset={ringOffset}
+                      />
+                    </svg>
+                    <div className="absolute inset-0 flex flex-col items-center justify-center">
+                      <span className={`text-2xl font-bold tabular-nums leading-none ${pctTextColor}`}>
+                        {activePercentage}%
+                      </span>
+                      <span className={`text-[9px] uppercase tracking-wider mt-0.5 ${surface.textMuted}`}>
+                        NOC Chance
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className={`text-[11px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                          Predicted NOC Approval Percentage
+                        </div>
+                        <div className={`text-lg font-semibold ${pctTextColor}`}>
+                          {activePercentage}% — {activeChanceLabel}
+                        </div>
+                      </div>
+                      {activePotentialPct > activePercentage && (
+                        <div className={`text-xs font-medium tabular-nums ${surface.textPrimary}`}>
+                          After fixing gaps:{' '}
+                          <span className="text-emerald-500 font-semibold">
+                            up to {activePotentialPct}%
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="relative h-2 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
+                      <div
+                        className="h-full transition-all"
+                        style={{ width: `${activePercentage}%`, backgroundColor: pctStrokeColor }}
+                      />
+                    </div>
+
+                    <div className={`text-xs leading-relaxed ${surface.textMuted}`}>
+                      {activeScoreBreakdown}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs tabular-nums">
                   <span className={surface.textMuted}>
                     <span className={`font-semibold ${surface.textPrimary}`}>
@@ -1635,6 +1769,18 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                     {activeDepartmentVerdicts.map((dv) => {
                       const dInfo = deptMeta(dv.department);
                       const vInfo = verdictMeta(dv.verdict);
+                      const deptPct =
+                        dv.nocPercentage ?? activeScore?.departmentPercentages[dv.department];
+                      const deptBarColor =
+                        deptPct === undefined
+                          ? '#94a3b8'
+                          : deptPct >= 80
+                            ? '#10b981'
+                            : deptPct >= 60
+                              ? '#0ea5e9'
+                              : deptPct >= 40
+                                ? '#f59e0b'
+                                : '#f43f5e';
                       return (
                         <div
                           key={dv.department}
@@ -1650,6 +1796,13 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                                   {dInfo.title}
                                 </h4>
                               </div>
+                              {deptPct !== undefined && (
+                                <span
+                                  className={`text-sm font-bold tabular-nums shrink-0 ${vInfo.text}`}
+                                >
+                                  {deptPct}%
+                                </span>
+                              )}
                             </div>
                             <span
                               className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${vInfo.badge}`}
@@ -1657,6 +1810,14 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                               {vInfo.icon}
                               <span>{dv.verdict}</span>
                             </span>
+                            {deptPct !== undefined && (
+                              <div className="h-1.5 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
+                                <div
+                                  className="h-full"
+                                  style={{ width: `${deptPct}%`, backgroundColor: deptBarColor }}
+                                />
+                              </div>
+                            )}
                             <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
                               {dv.answer}
                             </p>

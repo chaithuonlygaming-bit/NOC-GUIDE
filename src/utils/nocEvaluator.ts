@@ -30,6 +30,206 @@ export interface EvaluatorInput {
   files: EvaluatorFileInfo[];
 }
 
+export interface NocScoreResult {
+  nocPercentage: number;
+  nocChanceLabel: string;
+  potentialPercentageAfterFixes: number;
+  scoreBreakdown: string;
+  departmentPercentages: Record<'fire' | 'environment' | 'pcb', number | undefined>;
+}
+
+function classifyCheckDepartment(check: ComplianceCheckItem): 'fire' | 'environment' | 'pcb' | null {
+  const hay = `${check.parameter} ${check.reference}`.toLowerCase();
+  if (
+    /nbc|fire|stair|setback|driveway|sprinkler|hydrant|pump|terrace\s*tank|ug\s*tank|underground.*tank|corridor|approach\s*road|exit|smoke|alarm/.test(
+      hay
+    )
+  ) {
+    return 'fire';
+  }
+  if (
+    /eia|moefcc|seiaa|parivesh|green\s*belt|landscape|stp\b|sewage|rainwater|rwh|built[\s\-]*up|solid\s*waste|owc|solar|ecbc|item\s*8/.test(
+      hay
+    )
+  ) {
+    return 'environment';
+  }
+  if (
+    /pcb|cpcb|spcb|epa\s*1986|schedule\s*vi|\bph\b|\bbod\b|\bcod\b|\btss\b|\btds\b|oil\s*(?:&|and)\s*grease|etp\b|zld\b|stack|dg\s*set|acoustic|noise|pm\s*10|pm\s*2\.5|hazardous|naaqs|category|cte|cto|effluent|emission/.test(
+      hay
+    )
+  ) {
+    return 'pcb';
+  }
+  return null;
+}
+
+function scoreChecksList(
+  list: ComplianceCheckItem[],
+  highFlawPenalty = 0
+): { pct: number; passed: number; gaps: number; review: number; missing: number } {
+  let weightedSum = 0;
+  let totalWeight = 0;
+  let passed = 0;
+  let gaps = 0;
+  let review = 0;
+  let missing = 0;
+
+  for (const item of list) {
+    if (item.status === 'Compliant') {
+      weightedSum += 100 * 1.0;
+      totalWeight += 1.0;
+      passed++;
+    } else if (item.status === 'Review') {
+      weightedSum += 60 * 0.85;
+      totalWeight += 0.85;
+      review++;
+    } else if (item.status === 'Missing') {
+      weightedSum += 32 * 0.65;
+      totalWeight += 0.65;
+      missing++;
+    } else {
+      // Gap against official government authority limit
+      weightedSum += 0 * 1.25;
+      totalWeight += 1.25;
+      gaps++;
+    }
+  }
+
+  if (totalWeight <= 0) {
+    return { pct: 35, passed: 0, gaps: 0, review: 0, missing: 0 };
+  }
+
+  const raw = weightedSum / totalWeight - highFlawPenalty;
+  // Keep within realistic bounds: 5% minimum to 96% maximum (final approval depends on physical inspection)
+  const clamped = Math.round(Math.max(5, Math.min(96, raw)));
+  return { pct: clamped, passed, gaps, review, missing };
+}
+
+/**
+ * Calculates a mathematically consistent NOC approval percentage (5%–96%)
+ * directly from government authority limit checks and high-priority flaws.
+ */
+export function computeNocPredictionScore(
+  checks: ComplianceCheckItem[],
+  departmentVerdicts: DepartmentNocVerdict[] = [],
+  flaws: ComplianceFlawItem[] = [],
+  fallbackVerdict?: ComplianceReport['nocVerdict']
+): NocScoreResult {
+  const highFlaws = flaws.filter((f) => f.severity === 'High').length;
+  // Mild penalty only when extra high flaws exist beyond already-counted gap rows
+  const gapCount = checks.filter((c) => c.status === 'Gap').length;
+  const extraHighFlaws = Math.max(0, highFlaws - gapCount);
+  const flawPenalty = Math.min(18, extraHighFlaws * 6);
+
+  let overallPct: number;
+  let passed = 0;
+  let gaps = 0;
+  let review = 0;
+  let missing = 0;
+
+  if (checks.length > 0) {
+    const scored = scoreChecksList(checks, flawPenalty);
+    overallPct = scored.pct;
+    passed = scored.passed;
+    gaps = scored.gaps;
+    review = scored.review;
+    missing = scored.missing;
+  } else {
+    overallPct =
+      fallbackVerdict === 'Likely Eligible'
+        ? 86
+        : fallbackVerdict === 'Not Eligible Yet'
+          ? 24
+          : 48;
+  }
+
+  // Slight alignment with explicit verdict so text & percentage never contradict each other
+  if (fallbackVerdict === 'Likely Eligible' && gaps === 0 && overallPct < 78) {
+    overallPct = 82;
+  } else if (fallbackVerdict === 'Not Eligible Yet' && overallPct > 45) {
+    overallPct = 42;
+  } else if (fallbackVerdict === 'Needs Improvements' && gaps > 0 && overallPct > 78) {
+    overallPct = 74;
+  }
+
+  const nocChanceLabel =
+    overallPct >= 80
+      ? 'Very High Chance'
+      : overallPct >= 60
+        ? 'Moderate-High Chance'
+        : overallPct >= 40
+          ? 'Conditional Chance'
+          : 'Low Chance — Fix Gaps First';
+
+  // Estimate achievable NOC percentage if flagged gaps are fixed (remaining Review/Missing still capped realistically)
+  const potentialAfter =
+    gaps > 0 || missing > 0
+      ? Math.round(
+          Math.min(
+            96,
+            Math.max(
+              overallPct,
+              scoreChecksList(
+                checks.map((c) =>
+                  c.status === 'Gap' || c.status === 'Missing'
+                    ? { ...c, status: 'Compliant' as const }
+                    : c
+                ),
+                0
+              ).pct
+            )
+          )
+        )
+      : overallPct;
+
+  const scoreBreakdown =
+    checks.length > 0
+      ? `Based on ${checks.length} government limit check${checks.length > 1 ? 's' : ''}: ${passed} Passed (100% wt), ${review} Review (60% wt), ${missing} Missing (32% wt), ${gaps} Gap${gaps !== 1 ? 's' : ''} (0% wt)`
+      : 'Preliminary estimate based on uploaded file details against baseline government limits.';
+
+  const deptBuckets: Record<'fire' | 'environment' | 'pcb', ComplianceCheckItem[]> = {
+    fire: [],
+    environment: [],
+    pcb: [],
+  };
+  for (const c of checks) {
+    const dept = classifyCheckDepartment(c);
+    if (dept) deptBuckets[dept].push(c);
+  }
+
+  const departmentPercentages: Record<'fire' | 'environment' | 'pcb', number | undefined> = {
+    fire: undefined,
+    environment: undefined,
+    pcb: undefined,
+  };
+
+  for (const dept of ['fire', 'environment', 'pcb'] as const) {
+    const bucket = deptBuckets[dept];
+    const dv = departmentVerdicts.find((d) => d.department === dept);
+    if (bucket.length > 0) {
+      let dp = scoreChecksList(bucket, 0).pct;
+      if (dv?.verdict === 'Likely Eligible' && bucket.every((b) => b.status !== 'Gap') && dp < 78) {
+        dp = 84;
+      } else if (dv?.verdict === 'Not Eligible Yet' && dp > 45) {
+        dp = 40;
+      }
+      departmentPercentages[dept] = dp;
+    } else if (dv && dv.verdict !== 'More Details Needed') {
+      departmentPercentages[dept] =
+        dv.verdict === 'Likely Eligible' ? 84 : dv.verdict === 'Not Eligible Yet' ? 28 : 54;
+    }
+  }
+
+  return {
+    nocPercentage: overallPct,
+    nocChanceLabel,
+    potentialPercentageAfterFixes: potentialAfter,
+    scoreBreakdown,
+    departmentPercentages,
+  };
+}
+
 function formatFileSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return 'Uploaded';
   if (bytes < 1024) return `${bytes} B`;
@@ -1093,29 +1293,39 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
     },
   ];
 
+  const score = computeNocPredictionScore(checks, departmentVerdicts, flaws, nocVerdict);
+  const scoredDepartmentVerdicts: DepartmentNocVerdict[] = departmentVerdicts.map((dv) => ({
+    ...dv,
+    nocPercentage: score.departmentPercentages[dv.department],
+  }));
+
   const fileListLabel = input.files.length > 0 ? input.files.map((f) => f.fileName).join(', ') : 'submitted details';
 
   const verdictHeadline =
     nocVerdict === 'Likely Eligible'
-      ? `Likely to get NOC — readable values in ${fileListLabel} meet baseline government limits`
+      ? `${score.nocPercentage}% NOC Approval Chance — Likely to get NOC from readable values in ${fileListLabel}`
       : nocVerdict === 'Not Eligible Yet'
-        ? `Unlikely to get NOC yet — ${totalGaps} government-limit shortfall${totalGaps > 1 ? 's' : ''} found`
+        ? `${score.nocPercentage}% NOC Approval Chance — ${totalGaps} government-limit shortfall${totalGaps > 1 ? 's' : ''} found`
         : totalGaps > 0
-          ? `Needs ${totalGaps} improvement${totalGaps > 1 ? 's' : ''} before you can expect NOC approval`
-          : `Preliminary review ready for ${fileListLabel} — verify key measurements against ${jurisdiction} limits`;
+          ? `${score.nocPercentage}% NOC Approval Chance — Fix ${totalGaps} improvement${totalGaps > 1 ? 's' : ''} to reach ~${score.potentialPercentageAfterFixes}%`
+          : `${score.nocPercentage}% Preliminary NOC Readiness for ${fileListLabel}`;
 
   const verdictExplanation =
     totalGaps > 0
-      ? `Based on official government authority baseline limits (${jurisdiction}, NBC 2016 Part 4, MoEFCC EIA 2006, and CPCB EPA 1986 Schedule VI), ${totalGaps} parameter(s) fell short while ${totalOk} passed. Address the flagged gaps below before filing to improve NOC approval chances.`
+      ? `Based on official government authority baseline limits (${jurisdiction}, NBC 2016 Part 4, MoEFCC EIA 2006, and CPCB EPA 1986 Schedule VI), your current predicted approval chance is ${score.nocPercentage}% (${score.nocChanceLabel}) with ${totalGaps} shortfall(s) and ${totalOk} passed parameter(s). Resolving the flagged gaps raises your estimated score to up to ${score.potentialPercentageAfterFixes}%.`
       : totalOk > 0
-        ? `Based on official government authority baseline limits (${jurisdiction}, NBC 2016 Part 4, MoEFCC EIA 2006, and CPCB EPA 1986 Schedule VI), all ${totalOk} measurable parameter(s) found in your submission meet baseline limits.`
-        : `Your uploaded file(s) (${fileListLabel}) have been recorded and compared against official ${jurisdiction} and central government baseline limits (NBC 2016 Part 4, MoEFCC EIA 2006, CPCB Schedule VI). If this file is a scanned image without selectable text, add key measurements (height, area, staircases, tank size, STP, or pH/BOD/COD) in the text box for exact numeric pass/fail scoring.`;
+        ? `Based on official government authority baseline limits (${jurisdiction}, NBC 2016 Part 4, MoEFCC EIA 2006, and CPCB EPA 1986 Schedule VI), all ${totalOk} measurable parameter(s) passed — giving an estimated ${score.nocPercentage}% (${score.nocChanceLabel}) chance of NOC approval.`
+        : `Your uploaded file(s) (${fileListLabel}) have been recorded and compared against official ${jurisdiction} and central government baseline limits (NBC 2016 Part 4, MoEFCC EIA 2006, CPCB Schedule VI), showing a preliminary ${score.nocPercentage}% readiness score. Add key measurements (height, area, staircases, tank size, STP, or pH/BOD/COD) for a high-confidence exact percentage.`;
 
   return {
     scopeStatus: 'IN_SCOPE',
     domain: input.domain === 'all' ? 'mixed' : input.domain,
     readinessLevel,
     nocVerdict,
+    nocPercentage: score.nocPercentage,
+    nocChanceLabel: score.nocChanceLabel,
+    potentialPercentageAfterFixes: score.potentialPercentageAfterFixes,
+    scoreBreakdown: score.scoreBreakdown,
     verdictHeadline,
     verdictExplanation,
     predictionConfidence: totalOk + totalGaps >= 3 ? 'High' : totalOk + totalGaps >= 1 ? 'Medium' : 'Preliminary',
@@ -1128,7 +1338,7 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
             'Include Fire water tank capacity, pump rating, staircase widths, and sprinkler coverage details.',
             'Attach latest lab test report for pH, BOD, COD, TSS, and Oil & Grease if applying for PCB CTO/renewal.',
           ],
-    departmentVerdicts,
+    departmentVerdicts: scoredDepartmentVerdicts,
     extractedDetails: extractedDetails.slice(0, 40),
     summary: verdictExplanation,
     checks,

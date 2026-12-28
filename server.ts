@@ -730,7 +730,7 @@ async function createServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '8mb' }));
+  app.use(express.json({ limit: '110mb' }));
 
   // Basic security headers compatible with AI Studio iframe preview
   app.use((_req, res, next) => {
@@ -1623,37 +1623,50 @@ async function createServer() {
       const submittedData =
         typeof body.submittedData === 'string' ? body.submittedData.trim() : '';
 
-      const attachment = body.attachment as
-        | { mimeType?: string; dataBase64?: string; fileName?: string }
-        | undefined;
+      const MAX_ATTACHMENTS = 5;
+      const rawList: Array<{ mimeType?: string; dataBase64?: string; fileName?: string }> = [];
+      if (Array.isArray(body.attachments)) {
+        for (const item of body.attachments) {
+          if (item && typeof item === 'object') rawList.push(item);
+        }
+      } else if (body.attachment && typeof body.attachment === 'object') {
+        rawList.push(body.attachment as { mimeType?: string; dataBase64?: string; fileName?: string });
+      }
 
-      let validatedAttachment: { mimeType: string; dataBase64: string; fileName: string } | null =
-        null;
-      if (attachment && attachment.dataBase64) {
-        const mimeType = typeof attachment.mimeType === 'string' ? attachment.mimeType : '';
-        const dataBase64 = typeof attachment.dataBase64 === 'string' ? attachment.dataBase64 : '';
+      if (rawList.length > MAX_ATTACHMENTS) {
+        res.status(400).json({
+          error: `Please upload up to ${MAX_ATTACHMENTS} files at a time.`,
+        });
+        return;
+      }
+
+      const validatedAttachments: Array<{ mimeType: string; dataBase64: string; fileName: string }> = [];
+      for (const att of rawList) {
+        if (!att.dataBase64) continue;
+        const mimeType = typeof att.mimeType === 'string' ? att.mimeType : '';
+        const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
         const fileName =
-          typeof attachment.fileName === 'string' ? attachment.fileName.slice(0, 120) : 'attachment';
+          typeof att.fileName === 'string' ? att.fileName.slice(0, 140) : `file-${validatedAttachments.length + 1}`;
 
         if (!ALLOWED_MIME_TYPES.has(mimeType)) {
           res.status(400).json({
-            error: 'Unsupported file type. Upload a JPG, PNG, WebP image, or PDF document.',
+            error: `Unsupported file type for "${fileName}". Upload JPG, PNG, WebP images, or PDF documents.`,
           });
           return;
         }
         if (dataBase64.length > MAX_BASE64_LENGTH) {
           res.status(400).json({
-            error: 'Uploaded file is too large. Please keep attachments under 4 MB.',
+            error: `"${fileName}" is too large. Please keep each file under 15 MB.`,
           });
           return;
         }
-        validatedAttachment = { mimeType, dataBase64, fileName };
+        validatedAttachments.push({ mimeType, dataBase64, fileName });
       }
 
-      if (!submittedData && !validatedAttachment) {
+      if (!submittedData && validatedAttachments.length === 0) {
         res.status(400).json({
           error:
-            'Please enter your project/client data or attach a Fire, Environment, or PCB document to check.',
+            'Please enter your project/client data or attach Fire, Environment, or PCB files (PDF or images) to check.',
         });
         return;
       }
@@ -1676,13 +1689,16 @@ async function createServer() {
         formatOfficialPortalsPrompt(officialPortals),
         projectName ? `Project / Facility Name: ${projectName}` : '',
         projectType ? `Building / Industry Category: ${projectType}` : '',
+        validatedAttachments.length > 0
+          ? `Attached Files (${validatedAttachments.length}): ${validatedAttachments.map((f, i) => `File ${i + 1}: ${f.fileName}`).join(' | ')}`
+          : '',
         '',
         'Client / User Submitted Data:',
-        submittedData || '(Refer to attached document/image.)',
+        submittedData || '(Refer to attached document(s)/image(s).)',
         '',
         'Tasks:',
         '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", domain to "out_of_scope", readinessLevel to "Out of Scope", nocVerdict to "Out of Scope", verdictHeadline to "Coming soon", verdictExplanation to "Coming soon", summary strictly to "Coming soon", improvementsToGetNoc to [], and departmentVerdicts to [].',
-        '2. Clearly answer WHETHER THE USER WILL GET AN NOC RIGHT NOW based directly on the exact details/measurements they submitted: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct one-line verdict, and write verdictExplanation referencing the user\'s actual submitted numbers/facts (height, setbacks, tank size, built-up area, green belt %, STP/ETP capacity, pH/BOD/COD/TSS, stack height, etc.) to explain clearly why they do or do not qualify right now (never guarantee final government approval).',
+        '2. Clearly answer WHETHER THE USER WILL GET AN NOC RIGHT NOW based directly on the exact details/measurements across ALL submitted text and attached files: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct one-line verdict, and write verdictExplanation referencing the user\'s actual submitted numbers/facts (height, setbacks, tank size, built-up area, green belt %, STP/ETP capacity, pH/BOD/COD/TSS, stack height, etc.) to explain clearly why they do or do not qualify right now (never guarantee final government approval).',
         '3. Always populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb"): for departments covered by the submitted data give "Likely Eligible", "Needs Improvements", or "Not Eligible Yet" with a specific answer citing their values and topImprovement; for any department where no relevant specs were submitted, set verdict to "More Details Needed" and state what data is needed.',
         '4. In improvementsToGetNoc, list 3 to 6 concise, prioritized, concrete improvements needed to get the NOC (referencing exact shortfalls and target values/systems/documents).',
         '5. Compare every available parameter against applicable central/state government standards and reputable technical/compliance references (e.g., BIS NBC Part 4 Fire & Life Safety, MoEFCC/PARIVESH EIA norms, CPCB/SPCB effluent/emission/category norms, and recognized engineering guidelines). Mark each parameter as Compliant, Gap, Missing, or Review.',
@@ -1691,22 +1707,26 @@ async function createServer() {
         .filter(Boolean)
         .join('\n');
 
-      const inputContent = validatedAttachment
-        ? [
-            {
-              type:
-                validatedAttachment.mimeType === 'application/pdf'
-                  ? ('document' as const)
-                  : ('image' as const),
-              mime_type: validatedAttachment.mimeType,
-              data: validatedAttachment.dataBase64,
-            },
-            {
-              type: 'text' as const,
-              text: textPrompt,
-            },
-          ]
-        : textPrompt;
+      const inputContent =
+        validatedAttachments.length > 0
+          ? [
+              ...validatedAttachments.flatMap((att, idx) => [
+                { type: 'text' as const, text: `--- Attached File ${idx + 1}: ${att.fileName} ---` },
+                {
+                  type:
+                    att.mimeType === 'application/pdf'
+                      ? ('document' as const)
+                      : ('image' as const),
+                  mime_type: att.mimeType,
+                  data: att.dataBase64,
+                },
+              ]),
+              {
+                type: 'text' as const,
+                text: textPrompt,
+              },
+            ]
+          : textPrompt;
 
       const interaction = await withTimeout(
         callWithRetry(() =>
@@ -1819,6 +1839,7 @@ async function createServer() {
         verdictHeadline: 'Coming soon',
         verdictSummary: 'Coming soon',
         stateLimitsUsed: [] as string[],
+        sheetDetails: [] as Array<{ label: string; value: string }>,
         extractedDimensions: [] as Array<{
           item: string;
           valueRead: string;
@@ -1828,6 +1849,7 @@ async function createServer() {
         }>,
         errors: [] as Array<{
           severity: string;
+          fileName: string;
           errorTitle: string;
           whereItHappened: string;
           foundValue: string;
@@ -1839,6 +1861,15 @@ async function createServer() {
           'Upload a building, site, floor, elevation, fire safety, STP/ETP, or construction drawing (image or PDF) to check against state limits.',
       };
     }
+
+    const rawDetails = Array.isArray(raw.sheetDetails) ? raw.sheetDetails : [];
+    const sheetDetails = rawDetails
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        label: typeof item.label === 'string' ? item.label : 'Detail',
+        value: typeof item.value === 'string' ? item.value : 'Not specified',
+      }))
+      .filter((d) => d.label.trim() && d.value.trim());
 
     const rawDimensions = Array.isArray(raw.extractedDimensions) ? raw.extractedDimensions : [];
     const extractedDimensions = rawDimensions
@@ -1861,6 +1892,10 @@ async function createServer() {
         const sev = typeof item.severity === 'string' ? item.severity : 'Medium';
         return {
           severity: allowedSeverities.has(sev) ? sev : 'Medium',
+          fileName:
+            typeof item.fileName === 'string' && item.fileName.trim()
+              ? item.fileName.trim()
+              : 'Uploaded Drawing',
           errorTitle: typeof item.errorTitle === 'string' ? item.errorTitle : 'Drawing Discrepancy',
           whereItHappened:
             typeof item.whereItHappened === 'string'
@@ -1918,8 +1953,9 @@ async function createServer() {
       verdictSummary:
         typeof raw.verdictSummary === 'string' && raw.verdictSummary.trim()
           ? raw.verdictSummary.trim()
-          : `Reviewed the uploaded drawing strictly against ${stateName} standards.`,
+          : `Reviewed the uploaded drawing(s) strictly against ${stateName} standards.`,
       stateLimitsUsed,
+      sheetDetails,
       extractedDimensions,
       errors,
       modificationsList,
@@ -1943,31 +1979,49 @@ async function createServer() {
         typeof body.projectType === 'string' ? body.projectType.trim().slice(0, 140) : '';
       const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 5000) : '';
 
-      const attachment = body.attachment as
-        | { mimeType?: string; dataBase64?: string; fileName?: string }
-        | undefined;
+      const MAX_DRAWING_FILES = 5;
+      const rawList: Array<{ mimeType?: string; dataBase64?: string; fileName?: string }> = [];
+      if (Array.isArray(body.attachments)) {
+        for (const item of body.attachments) {
+          if (item && typeof item === 'object') rawList.push(item);
+        }
+      } else if (body.attachment && typeof body.attachment === 'object') {
+        rawList.push(body.attachment as { mimeType?: string; dataBase64?: string; fileName?: string });
+      }
 
-      if (!attachment || !attachment.dataBase64) {
+      const validatedFiles: Array<{ mimeType: string; dataBase64: string; fileName: string }> = [];
+      if (rawList.length > MAX_DRAWING_FILES) {
         res.status(400).json({
-          error: 'Please upload a drawing image (JPG, PNG, WebP) or PDF file to analyze.',
+          error: `Please upload up to ${MAX_DRAWING_FILES} drawings/PDFs at a time.`,
         });
         return;
       }
 
-      const mimeType = typeof attachment.mimeType === 'string' ? attachment.mimeType : '';
-      const dataBase64 = typeof attachment.dataBase64 === 'string' ? attachment.dataBase64 : '';
-      const fileName =
-        typeof attachment.fileName === 'string' ? attachment.fileName.slice(0, 120) : 'drawing';
+      for (const att of rawList) {
+        if (!att.dataBase64) continue;
+        const mimeType = typeof att.mimeType === 'string' ? att.mimeType : '';
+        const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
+        const fileName =
+          typeof att.fileName === 'string' ? att.fileName.slice(0, 140) : `drawing-${validatedFiles.length + 1}`;
 
-      if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-        res.status(400).json({
-          error: 'Unsupported drawing format. Upload a JPG, PNG, WebP image, or PDF drawing.',
-        });
-        return;
+        if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+          res.status(400).json({
+            error: `Unsupported format for "${fileName}". Upload JPG, PNG, WebP images, or PDF drawings.`,
+          });
+          return;
+        }
+        if (dataBase64.length > MAX_BASE64_LENGTH) {
+          res.status(400).json({
+            error: `"${fileName}" is too large. Please keep each file under 15 MB.`,
+          });
+          return;
+        }
+        validatedFiles.push({ mimeType, dataBase64, fileName });
       }
-      if (dataBase64.length > MAX_BASE64_LENGTH) {
+
+      if (validatedFiles.length === 0) {
         res.status(400).json({
-          error: 'Drawing file is too large. Please keep the image or PDF under 4 MB.',
+          error: 'Please upload at least one drawing image (JPG, PNG, WebP) or PDF file (up to 15 MB each).',
         });
         return;
       }
@@ -1980,26 +2034,28 @@ async function createServer() {
         `STRICT STATE DRAWING AUDIT — CHECK ONLY AGAINST ${jurisdiction.toUpperCase()} LIMITS.`,
         `Focus area: ${domain === 'all' ? 'Building Bye-Laws, Fire Safety/NOC, Environment Clearance & PCB' : domainLabel(domain)}.`,
         `Language requirement: ${getLanguageInstruction(body.language)}`,
-        `Uploaded drawing file: ${fileName}`,
+        `Uploaded drawing files (${validatedFiles.length}): ${validatedFiles.map((f, i) => `Sheet ${i + 1}: ${f.fileName}`).join(' | ')}`,
         projectType ? `Building / Project Type: ${projectType}` : '',
         notes ? `Additional notes from user: ${notes}` : '',
         stateOrdersBlock,
         formatOfficialPortalsPrompt(statePortals),
         '',
         'Instructions:',
-        '1. Inspect the uploaded image or PDF carefully. First confirm whether it is a technical/architectural/engineering/site/floor/elevation/section/fire/STP/ETP/plumbing/electrical/construction drawing or building specification sheet. If it is completely unrelated (e.g., selfie, meme, food photo, movie poster, receipt), set scopeStatus to "OUT_OF_SCOPE", drawingType to "Not a Drawing", stateComplianceVerdict to "Out of Scope", modificationsRequired to false, verdictHeadline and verdictSummary to "Coming soon", and all arrays to [].',
-        `2. Evaluate the drawing STRICTLY against ${jurisdiction} state building bye-laws, state Fire Act / NOC rules, state SEIAA / Environment norms, and state PCB norms ONLY (referencing NBC 2016 / central baseline ONLY where ${jurisdiction} adopts it—never apply another state's limits).`,
-        '3. Read ONLY dimensions, labels, setbacks, heights, staircase widths, exit widths, corridor widths, room sizes, parking bays, water tank capacities, STP/ETP sizes, green belt/open areas, stack heights, legends, and title block details that are ACTUALLY visible on the drawing. NEVER invent fake measurements. If a dimension or label is missing, cropped, or blurry/unreadable, list its valueRead as "Missing on drawing" or "Unreadable" and set status to "Missing / Unreadable".',
-        '4. Set stateComplianceVerdict clearly ("Compliant with State Limits", "Modifications Required", "Major Errors Found", or "More Details Needed") and set modificationsRequired accurately (true/false).',
-        '5. For EVERY error, violation, shortfall, conflict, or missing mandatory item found, add an entry in errors that explicitly specifies:',
+        '1. Inspect ALL uploaded images/PDF sheets carefully together. First confirm whether they are technical/architectural/engineering/site/floor/elevation/section/fire/STP/ETP/plumbing/electrical/construction drawings or building specification sheets. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", drawingType to "Not a Drawing", stateComplianceVerdict to "Out of Scope", modificationsRequired to false, verdictHeadline and verdictSummary to "Coming soon", and all arrays to [].',
+        `2. Evaluate ALL sheets STRICTLY against ${jurisdiction} state building bye-laws, state Fire Act / NOC rules, state SEIAA / Environment norms, and state PCB norms ONLY (referencing NBC 2016 / central baseline ONLY where ${jurisdiction} adopts it—never apply another state's limits).`,
+        '3. In sheetDetails, extract ALL visible title block and project details across all uploaded sheets (e.g., Project Title, Drawing No. / Revision, Scale, Architect/Engineer, Date, Plot Area, Total Built-Up Area, Road Width, Building Height, Floors, Occupancy Class, North Arrow, Fire Tank Capacity, STP/ETP Capacity, Green Belt %, Setbacks, Staircase Count & Width, Legends/Notes). Read ONLY what is actually visible; never invent fake numbers.',
+        '4. In extractedDimensions, list EVERY dimension, setback, height, staircase, exit, tank, STP/ETP, parking, green belt, stack height, and label visible across the sheets. If missing, cropped, or blurry/unreadable, list valueRead as "Missing on drawing" or "Unreadable" and set status to "Missing / Unreadable".',
+        '5. Set stateComplianceVerdict clearly ("Compliant with State Limits", "Modifications Required", "Major Errors Found", or "More Details Needed") and set modificationsRequired accurately (true/false).',
+        '6. For EVERY error, violation, shortfall, conflict, or missing mandatory item found across any sheet, add an entry in errors specifying:',
         '   - severity ("High", "Medium", or "Low")',
+        '   - fileName (exact uploaded file name where the error appeared)',
         '   - errorTitle (short clear title)',
-        '   - whereItHappened (exact location on the drawing: e.g., "Ground Floor Plan — North/Rear Setback", "Staircase Shaft A near Lobby", "Title Block / Area Statement", "Terrace Floor — Fire Tank", "Basement Ramp", "Page 2 — STP Layout", "Right Elevation")',
+        '   - whereItHappened (exact location on that drawing: e.g., "Ground Floor Plan — North/Rear Setback", "Staircase Shaft A", "Title Block", "Page 2 — STP Layout")',
         '   - foundValue (exact value read from the drawing, or "Missing / Not shown")',
         `   - requiredStateLimit (exact ${jurisdiction} limit/standard required)`,
-        '   - howToRectify (specific step-by-step fix telling the architect/engineer exactly what to change or add on the drawing sheet).',
-        '6. Populate stateLimitsUsed with the exact state codes/bye-laws/acts checked, extractedDimensions with every checked item, and modificationsList with concise prioritized action items.',
-        `7. Keep the disclaimer honest: note that this is a preliminary visual review strictly against ${jurisdiction} limits and does not replace official stamping/sanction.`,
+        '   - howToRectify (specific step-by-step fix telling the architect/engineer exactly what to change or add).',
+        '7. Populate stateLimitsUsed with the exact state codes/bye-laws/acts checked and modificationsList with concise prioritized action items.',
+        `8. Keep the disclaimer honest: note that this is a preliminary visual review strictly against ${jurisdiction} limits and does not replace official stamping/sanction.`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -2009,11 +2065,14 @@ async function createServer() {
           ai.interactions.create({
             model: RULES_DATA.models.dataChecker,
             input: [
-              {
-                type: mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
-                mime_type: mimeType,
-                data: dataBase64,
-              },
+              ...validatedFiles.flatMap((file, idx) => [
+                { type: 'text' as const, text: `--- Uploaded Sheet ${idx + 1}: ${file.fileName} ---` },
+                {
+                  type: file.mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
+                  mime_type: file.mimeType,
+                  data: file.dataBase64,
+                },
+              ]),
               { type: 'text' as const, text: prompt },
             ],
             system_instruction: STRICT_DOMAIN_INSTRUCTION,
@@ -2073,7 +2132,7 @@ async function createServer() {
     }
     const anyErr = err as { type?: string; status?: number };
     if (anyErr.type === 'entity.too.large') {
-      res.status(413).json({ error: 'Submitted payload is too large. Keep attachments under 4 MB.' });
+      res.status(413).json({ error: 'Submitted payload is too large. Keep each file under 15 MB (max 5 files).' });
       return;
     }
     if (anyErr.type === 'entity.parse.failed' || anyErr.status === 400) {

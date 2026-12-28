@@ -161,11 +161,17 @@ export interface DrawingDimensionCheck {
 
 export interface DrawingErrorItem {
   severity: 'High' | 'Medium' | 'Low';
+  fileName?: string;
   errorTitle: string;
   whereItHappened: string;
   foundValue: string;
   requiredStateLimit: string;
   howToRectify: string;
+}
+
+export interface DrawingDetailField {
+  label: string;
+  value: string;
 }
 
 export interface DrawingReviewReport {
@@ -176,6 +182,7 @@ export interface DrawingReviewReport {
   verdictHeadline: string;
   verdictSummary: string;
   stateLimitsUsed: string[];
+  sheetDetails?: DrawingDetailField[];
   extractedDimensions: DrawingDimensionCheck[];
   errors: DrawingErrorItem[];
   modificationsList: string[];
@@ -185,6 +192,7 @@ export interface DrawingReviewReport {
 export interface SavedDrawingReviewEntry {
   id: string;
   fileName: string;
+  fileNames?: string[];
   projectType: string;
   jurisdiction: string;
   domain: NocDomain;

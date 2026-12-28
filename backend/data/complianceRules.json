@@ -12,7 +12,7 @@
     "maxHistoryTurns": 10,
     "maxHistoryItemLength": 4000,
     "maxJurisdictionLength": 120,
-    "maxBase64Length": 6000000,
+    "maxBase64Length": 21500000,
     "maxCacheEntries": 200,
     "maxUpdatesCacheEntries": 60,
     "quickCacheTtlMs": 1800000,
@@ -22,8 +22,8 @@
     "liveSearchAttemptTimeoutMs": 10000,
     "searchTimeoutMs": 12000,
     "updatesTimeoutMs": 18000,
-    "checkerTimeoutMs": 20000,
-    "drawingTimeoutMs": 30000
+    "checkerTimeoutMs": 35000,
+    "drawingTimeoutMs": 45000
   },
   "models": {
     "quickSearch": "gemini-3.5-flash-lite",
@@ -224,6 +224,17 @@
         "type": "array",
         "items": { "type": "string" }
       },
+      "sheetDetails": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": { "type": "string" },
+            "value": { "type": "string" }
+          },
+          "required": ["label", "value"]
+        }
+      },
       "extractedDimensions": {
         "type": "array",
         "items": {
@@ -250,6 +261,7 @@
               "type": "string",
               "enum": ["High", "Medium", "Low"]
             },
+            "fileName": { "type": "string" },
             "errorTitle": { "type": "string" },
             "whereItHappened": { "type": "string" },
             "foundValue": { "type": "string" },
@@ -258,6 +270,7 @@
           },
           "required": [
             "severity",
+            "fileName",
             "errorTitle",
             "whereItHappened",
             "foundValue",
@@ -280,6 +293,7 @@
       "verdictHeadline",
       "verdictSummary",
       "stateLimitsUsed",
+      "sheetDetails",
       "extractedDimensions",
       "errors",
       "modificationsList",

@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileImage,
   FileText,
   HelpCircle,
@@ -42,7 +44,20 @@ interface DrawingReaderViewProps {
   onLanguageChange: (lang: LanguageCode) => void;
 }
 
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
+interface UploadedDrawingFile {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  lastModified: number;
+  dataBase64: string;
+  previewUrl: string;
+  dimensions?: string;
+  pageCount?: number | null;
+}
+
+const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_FILES = 5;
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 const SAVED_DRAWINGS_KEY = 'chaithu_saved_drawing_reviews_v1';
 
@@ -81,6 +96,94 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatFileDate(timestamp: number): string {
+  if (!timestamp) return 'Not available';
+  try {
+    return new Date(timestamp).toLocaleString([], {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return 'Not available';
+  }
+}
+
+function formatMimeLabel(mimeType: string): string {
+  switch (mimeType) {
+    case 'application/pdf':
+      return 'PDF Drawing';
+    case 'image/jpeg':
+      return 'JPEG Image';
+    case 'image/png':
+      return 'PNG Image';
+    case 'image/webp':
+      return 'WebP Image';
+    default:
+      return mimeType || 'File';
+  }
+}
+
+function estimatePdfPages(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const buffer = reader.result;
+        if (!(buffer instanceof ArrayBuffer)) {
+          resolve(null);
+          return;
+        }
+        const bytes = new Uint8Array(buffer);
+        const decoder = new TextDecoder('latin1');
+        const text = decoder.decode(bytes);
+        const matches = text.match(/\/Type\s*\/Page\b(?!s)/g);
+        resolve(matches && matches.length > 0 ? matches.length : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function readImageDimensions(previewUrl: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve(`${img.naturalWidth} × ${img.naturalHeight} px`);
+      } else {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = previewUrl;
+  });
+}
+
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      resolve(result.includes(',') ? result.split(',')[1] : result);
+    };
+    reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function formatEntryTitle(entry: SavedDrawingReviewEntry): string {
+  if (entry.fileNames && entry.fileNames.length > 1) {
+    return `${entry.fileNames[0]} +${entry.fileNames.length - 1} more`;
+  }
+  return entry.fileName;
+}
+
 export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   config,
   selectedState,
@@ -91,13 +194,8 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   const [domain, setDomain] = useState<NocDomain>('all');
   const [projectType, setProjectType] = useState('');
   const [notes, setNotes] = useState('');
-  const [attachment, setAttachment] = useState<{
-    fileName: string;
-    mimeType: string;
-    sizeBytes: number;
-    dataBase64: string;
-    previewUrl: string | null;
-  } | null>(null);
+  const [attachments, setAttachments] = useState<UploadedDrawingFile[]>([]);
+  const [openPdfIds, setOpenPdfIds] = useState<string[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -105,7 +203,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
 
   const [report, setReport] = useState<DrawingReviewReport | null>(null);
   const [reportState, setReportState] = useState<string>(selectedState);
-  const [reportFileName, setReportFileName] = useState<string>('');
+  const [reportFileNames, setReportFileNames] = useState<string[]>([]);
   const [reportPortals, setReportPortals] = useState<OfficialPortalRef[]>([]);
   const [fixedErrors, setFixedErrors] = useState<number[]>([]);
   const [savedReviews, setSavedReviews] = useState<SavedDrawingReviewEntry[]>(() =>
@@ -116,73 +214,128 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   const [copied, setCopied] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
   const surface = getSurfaceClasses(config);
 
   useEffect(() => {
+    const urls = previewUrlsRef.current;
     return () => {
-      if (attachment?.previewUrl) {
-        URL.revokeObjectURL(attachment.previewUrl);
-      }
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
     };
-  }, [attachment?.previewUrl]);
+  }, []);
 
-  const processFile = (file: File) => {
+  const togglePdfPreview = (id: string) => {
+    setOpenPdfIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const processFiles = async (fileList: File[]) => {
+    if (fileList.length === 0) return;
     setFileError(null);
     setError(null);
-    if (!ALLOWED_TYPES.includes(file.type)) {
-      setFileError('Supported drawing files: JPG, PNG, WebP images or PDF drawings.');
-      return;
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      setFileError('Please upload a drawing image or PDF smaller than 4 MB.');
+
+    const remaining = MAX_FILES - attachments.length;
+    if (remaining <= 0) {
+      setFileError(`Maximum ${MAX_FILES} drawing files allowed per review. Remove a file to add another.`);
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const base64 = result.includes(',') ? result.split(',')[1] : result;
-      if (attachment?.previewUrl) {
-        URL.revokeObjectURL(attachment.previewUrl);
+    const errors: string[] = [];
+    const accepted: File[] = [];
+    for (const file of fileList) {
+      if (!ALLOWED_TYPES.includes(file.type)) {
+        errors.push(`"${file.name}": unsupported format (use JPG, PNG, WebP, or PDF).`);
+        continue;
       }
-      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
-      setAttachment({
-        fileName: file.name,
-        mimeType: file.type,
-        sizeBytes: file.size,
-        dataBase64: base64,
-        previewUrl,
-      });
-    };
-    reader.onerror = () => setFileError('Could not read the selected drawing file.');
-    reader.readAsDataURL(file);
+      if (file.size > MAX_FILE_BYTES) {
+        errors.push(`"${file.name}": exceeds 15 MB limit (${formatBytes(file.size)}).`);
+        continue;
+      }
+      if (accepted.length >= remaining) {
+        errors.push(`Limit reached: up to ${MAX_FILES} drawing files can be checked at once.`);
+        break;
+      }
+      accepted.push(file);
+    }
+
+    const loaded: UploadedDrawingFile[] = [];
+    for (const file of accepted) {
+      try {
+        const previewUrl = URL.createObjectURL(file);
+        previewUrlsRef.current.add(previewUrl);
+        const [dataBase64, dimensions, pageCount] = await Promise.all([
+          readBase64(file),
+          file.type.startsWith('image/') ? readImageDimensions(previewUrl) : Promise.resolve(undefined),
+          file.type === 'application/pdf' ? estimatePdfPages(file) : Promise.resolve(null),
+        ]);
+        loaded.push({
+          id: `drw-file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          lastModified: file.lastModified || 0,
+          dataBase64,
+          previewUrl,
+          dimensions,
+          pageCount,
+        });
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : `Could not read "${file.name}".`);
+      }
+    }
+
+    if (loaded.length > 0) {
+      setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_FILES));
+    }
+    if (errors.length > 0) {
+      setFileError(errors.join(' '));
+    }
   };
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) processFile(file);
+    const picked = Array.from(e.target.files ?? []);
+    if (picked.length > 0) void processFiles(picked);
     e.target.value = '';
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) processFile(file);
+    const dropped = Array.from(e.dataTransfer.files ?? []);
+    if (dropped.length > 0) void processFiles(dropped);
   };
 
-  const clearAttachment = () => {
-    if (attachment?.previewUrl) {
-      URL.revokeObjectURL(attachment.previewUrl);
-    }
-    setAttachment(null);
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        previewUrlsRef.current.delete(target.previewUrl);
+      }
+      return prev.filter((item) => item.id !== id);
+    });
+    setOpenPdfIds((prev) => prev.filter((item) => item !== id));
+    setFileError(null);
+  };
+
+  const clearAllAttachments = () => {
+    attachments.forEach((item) => {
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+        previewUrlsRef.current.delete(item.previewUrl);
+      }
+    });
+    setAttachments([]);
+    setOpenPdfIds([]);
     setFileError(null);
   };
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!attachment) {
-      setError('Please upload a drawing image (JPG, PNG, WebP) or PDF file first.');
+    if (attachments.length === 0) {
+      setError('Please upload at least one drawing image (JPG, PNG, WebP) or PDF file first.');
       return;
     }
 
@@ -198,11 +351,11 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
         language,
         projectType,
         notes,
-        attachment: {
-          fileName: attachment.fileName,
-          mimeType: attachment.mimeType,
-          dataBase64: attachment.dataBase64,
-        },
+        attachments: attachments.map(({ fileName, mimeType, dataBase64 }) => ({
+          fileName,
+          mimeType,
+          dataBase64,
+        })),
       });
 
       const raw = payload.report ?? {};
@@ -217,9 +370,9 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
         modificationsRequired: Boolean(raw.modificationsRequired),
         verdictHeadline:
           typeof raw.verdictHeadline === 'string' ? raw.verdictHeadline : 'Drawing check complete',
-        verdictSummary:
-          typeof raw.verdictSummary === 'string' ? raw.verdictSummary : '',
+        verdictSummary: typeof raw.verdictSummary === 'string' ? raw.verdictSummary : '',
         stateLimitsUsed: Array.isArray(raw.stateLimitsUsed) ? raw.stateLimitsUsed : [],
+        sheetDetails: Array.isArray(raw.sheetDetails) ? raw.sheetDetails : [],
         extractedDimensions: Array.isArray(raw.extractedDimensions)
           ? raw.extractedDimensions
           : [],
@@ -231,16 +384,18 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
             : `Preliminary check strictly against ${selectedState} limits only.`,
       };
 
+      const uploadedNames = attachments.map((item) => item.fileName);
       setReport(nextReport);
       setReportState(selectedState);
-      setReportFileName(attachment.fileName);
+      setReportFileNames(uploadedNames);
       setReportPortals(Array.isArray(payload.statePortals) ? payload.statePortals : []);
       setFixedErrors([]);
 
       if (nextReport.scopeStatus === 'IN_SCOPE') {
         const entry: SavedDrawingReviewEntry = {
           id: `drw-${Date.now()}`,
-          fileName: attachment.fileName,
+          fileName: uploadedNames[0] || 'Drawing',
+          fileNames: uploadedNames,
           projectType: projectType.trim(),
           jurisdiction: selectedState,
           domain,
@@ -261,7 +416,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
         setActiveSavedId(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to analyze this drawing right now.');
+      setError(err instanceof Error ? err.message : 'Unable to analyze these drawings right now.');
     } finally {
       setLoading(false);
     }
@@ -285,7 +440,9 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
     setActiveSavedId(entry.id);
     setReport(entry.report);
     setReportState(entry.jurisdiction);
-    setReportFileName(entry.fileName);
+    setReportFileNames(
+      entry.fileNames && entry.fileNames.length > 0 ? entry.fileNames : [entry.fileName]
+    );
     setProjectType(entry.projectType);
     setDomain(entry.domain);
     onStateChange(entry.jurisdiction);
@@ -305,7 +462,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   const formatReportText = (r: DrawingReviewReport): string => {
     const lines: string[] = [
       `DRAWING COMPLIANCE AUDIT — ${reportState.toUpperCase()} LIMITS ONLY`,
-      `File: ${reportFileName || 'Uploaded drawing'}`,
+      `Files Checked (${reportFileNames.length || 1}): ${reportFileNames.join(', ') || 'Uploaded drawing'}`,
       `Drawing Type: ${r.drawingType}`,
       `State Verdict: ${r.stateComplianceVerdict}`,
       `Modifications Required: ${r.modificationsRequired ? 'YES' : 'NO'}`,
@@ -314,6 +471,11 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
       r.verdictHeadline,
       r.verdictSummary,
     ];
+
+    if (r.sheetDetails && r.sheetDetails.length > 0) {
+      lines.push('', `ALL DRAWING DETAILS & TITLE BLOCK SPECS`);
+      r.sheetDetails.forEach((detail) => lines.push(`- ${detail.label}: ${detail.value}`));
+    }
 
     if (r.stateLimitsUsed.length > 0) {
       lines.push('', `STATE LIMITS & RULES CHECKED (${reportState})`);
@@ -326,6 +488,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
         const mark = fixedErrors.includes(idx) ? '[x]' : '[ ]';
         lines.push(
           `${idx + 1}. ${mark} [${err.severity}] ${err.errorTitle}`,
+          ...(err.fileName ? [`   File: ${err.fileName}`] : []),
           `   Where: ${err.whereItHappened}`,
           `   Found: ${err.foundValue}`,
           `   ${reportState} Limit: ${err.requiredStateLimit}`,
@@ -430,6 +593,14 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   };
 
   const activeVerdictMeta = report ? verdictMeta(report.stateComplianceVerdict) : null;
+  const totalUploadedBytes = attachments.reduce((sum, item) => sum + item.sizeBytes, 0);
+  const matchingReportFiles = attachments.filter((item) =>
+    reportFileNames.includes(item.fileName)
+  );
+  const reportTitleLabel =
+    reportFileNames.length > 1
+      ? `${reportFileNames[0]} +${reportFileNames.length - 1} more`
+      : reportFileNames[0] || 'Drawing';
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
@@ -437,7 +608,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
       <section className="no-print flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1.5 max-w-2xl">
           <p className={`text-xs font-medium ${surface.textSecondary}`}>
-            Image &amp; PDF Drawings · State Limits Only · Exact Error Location &amp; Fixes
+            Multi-File Upload · Up to 15 MB per File · State Limits Only · Full Sheet Details
           </p>
           <h1
             className={`font-display text-3xl sm:text-4xl font-semibold tracking-tight ${surface.textPrimary}`}
@@ -445,9 +616,10 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
             Drawing Reader
           </h1>
           <p className={`text-sm ${surface.textSecondary}`}>
-            Upload any building, floor plan, site layout, elevation, fire safety, or STP/ETP drawing
-            (image or PDF) to check strictly against your selected state&apos;s limits, see whether
-            modifications are required, locate every error, and learn how to rectify it.
+            Upload up to {MAX_FILES} drawing images or PDFs (up to 15 MB each) to view full file
+            details, preview sheets, inspect every extracted title-block specification, check
+            strictly against your selected state&apos;s limits, locate every error, and see how to
+            rectify it.
           </p>
         </div>
 
@@ -512,7 +684,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                       className="flex-1 text-left min-w-0 space-y-1"
                     >
                       <div className={`text-sm font-semibold truncate ${surface.textPrimary}`}>
-                        {entry.fileName}
+                        {formatEntryTitle(entry)}
                       </div>
                       <div className={`text-xs truncate ${surface.textMuted}`}>
                         {entry.jurisdiction} · {entry.report.drawingType}
@@ -615,12 +787,12 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
         </div>
 
         <p className={`text-xs ${surface.textMuted}`}>
-          Strictly evaluates your drawing against{' '}
+          Strictly evaluates all uploaded drawings against{' '}
           <span className={`font-semibold ${surface.textPrimary}`}>{selectedState}</span> limits
           only—other states&apos; bye-laws are excluded.
         </p>
 
-        {/* Drawing Upload Dropzone */}
+        {/* Multi-File Drawing Dropzone */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -628,30 +800,31 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className={`p-5 app-radius border-2 border-dashed transition-colors ${
+          className={`p-5 app-radius border-2 border-dashed transition-colors space-y-4 ${
             isDragging ? 'accent-border ' + surface.panelMuted : `${surface.border} ${surface.panelMuted}`
           }`}
         >
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept=".pdf,image/jpeg,image/png,image/webp"
             onChange={handleFileInput}
             className="hidden"
           />
 
-          {!attachment ? (
+          {attachments.length === 0 ? (
             <div className="flex flex-col items-center justify-center text-center gap-3 py-5">
               <div className={`p-3 app-radius-sm border ${surface.border} ${surface.panel}`}>
                 <Upload className="h-5 w-5 accent-text" />
               </div>
               <div className="space-y-1">
                 <p className={`text-sm font-semibold ${surface.textPrimary}`}>
-                  Drop your drawing image or PDF here
+                  Drop up to {MAX_FILES} drawing images or PDFs here
                 </p>
                 <p className={`text-xs ${surface.textMuted}`}>
                   Supports floor plans, site plans, fire layouts, elevations, sections, STP/ETP
-                  sheets, or CAD exports (JPG, PNG, WebP, PDF · max 4 MB).
+                  sheets, or CAD exports (JPG, PNG, WebP, PDF · max 15 MB per file).
                 </p>
               </div>
               <button
@@ -660,50 +833,155 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium app-radius-sm accent-bg"
               >
                 <FileImage className="h-3.5 w-3.5" />
-                <span>Choose Drawing File</span>
+                <span>Choose Drawing Files</span>
               </button>
             </div>
           ) : (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-              {attachment.previewUrl ? (
-                <img
-                  src={attachment.previewUrl}
-                  alt={attachment.fileName}
-                  className={`h-24 w-32 object-cover app-radius-sm border shrink-0 bg-white/5 ${surface.border}`}
-                />
-              ) : (
-                <div
-                  className={`h-24 w-32 flex flex-col items-center justify-center gap-1 app-radius-sm border shrink-0 ${surface.border} ${surface.panel}`}
-                >
-                  <FileText className="h-7 w-7 accent-text" />
-                  <span className={`text-[10px] font-medium ${surface.textMuted}`}>PDF Sheet</span>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={`text-xs font-semibold tabular-nums ${surface.textPrimary}`}>
+                  Uploaded Files &amp; Full Details ({attachments.length}/{MAX_FILES} ·{' '}
+                  {formatBytes(totalUploadedBytes)} total · max 15 MB each)
                 </div>
-              )}
-
-              <div className="flex-1 min-w-0 space-y-1">
-                <div className={`text-sm font-semibold truncate ${surface.textPrimary}`}>
-                  {attachment.fileName}
-                </div>
-                <div className={`text-xs tabular-nums ${surface.textMuted}`}>
-                  {formatBytes(attachment.sizeBytes)} · {attachment.mimeType === 'application/pdf' ? 'PDF Document' : 'Image Drawing'}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={attachments.length >= MAX_FILES}
                     onClick={() => fileInputRef.current?.click()}
-                    className={`px-3 py-1.5 text-xs font-medium app-radius-sm border ${surface.border} ${surface.textPrimary}`}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium app-radius-sm border disabled:opacity-50 ${surface.border} ${surface.textPrimary}`}
                   >
-                    Replace file
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Add more files</span>
                   </button>
                   <button
                     type="button"
-                    onClick={clearAttachment}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-rose-500 hover:underline"
+                    onClick={clearAllAttachments}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-500 hover:underline"
                   >
                     <X className="h-3.5 w-3.5" />
-                    <span>Remove</span>
+                    <span>Clear all</span>
                   </button>
                 </div>
+              </div>
+
+              <div className="space-y-3">
+                {attachments.map((file, idx) => {
+                  const isPdf = file.mimeType === 'application/pdf';
+                  const pdfExpanded = openPdfIds.includes(file.id);
+                  return (
+                    <div
+                      key={file.id}
+                      className={`p-4 app-radius-sm border space-y-3 ${surface.border} ${surface.panel}`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+                        {isPdf ? (
+                          <div
+                            className={`h-24 w-32 flex flex-col items-center justify-center gap-1 app-radius-sm border shrink-0 ${surface.border} ${surface.panelMuted}`}
+                          >
+                            <FileText className="h-7 w-7 accent-text" />
+                            <span className={`text-[10px] font-medium tabular-nums ${surface.textMuted}`}>
+                              {file.pageCount ? `${file.pageCount} Page${file.pageCount > 1 ? 's' : ''}` : 'PDF Sheet'}
+                            </span>
+                          </div>
+                        ) : (
+                          <img
+                            src={file.previewUrl}
+                            alt={file.fileName}
+                            className={`h-24 w-32 object-cover app-radius-sm border shrink-0 bg-white/5 ${surface.border}`}
+                          />
+                        )}
+
+                        <div className="flex-1 min-w-0 space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className={`text-sm font-semibold break-all ${surface.textPrimary}`}>
+                                {idx + 1}. {file.fileName}
+                              </div>
+                              <div className={`text-[11px] ${surface.textMuted}`}>
+                                {formatMimeLabel(file.mimeType)} ({file.mimeType})
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeAttachment(file.id)}
+                              aria-label={`Remove ${file.fileName}`}
+                              className={`p-1 shrink-0 ${surface.textMuted} hover:text-rose-500`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs pt-2 border-t border-black/10 dark:border-white/10">
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                File Size
+                              </span>
+                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                {formatBytes(file.sizeBytes)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                Format
+                              </span>
+                              <span className={`font-medium ${surface.textPrimary}`}>
+                                {isPdf ? 'PDF Document' : 'Image Sheet'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                {isPdf ? 'Estimated Pages' : 'Dimensions'}
+                              </span>
+                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                {isPdf
+                                  ? file.pageCount
+                                    ? `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`
+                                    : 'Multi/Single'
+                                  : file.dimensions || 'Reading...'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                Last Modified
+                              </span>
+                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                {formatFileDate(file.lastModified)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {isPdf && (
+                            <button
+                              type="button"
+                              onClick={() => togglePdfPreview(file.id)}
+                              className={`inline-flex items-center gap-1.5 text-xs font-medium accent-text hover:underline`}
+                            >
+                              {pdfExpanded ? (
+                                <>
+                                  <EyeOff className="h-3.5 w-3.5" />
+                                  <span>Hide PDF Preview</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="h-3.5 w-3.5" />
+                                  <span>Preview PDF Sheet</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isPdf && pdfExpanded && (
+                        <iframe
+                          src={file.previewUrl}
+                          title={file.fileName}
+                          className={`w-full h-[360px] app-radius-sm border bg-white ${surface.border}`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -720,30 +998,33 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
             maxLength={5000}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="e.g., Approach road is 12m wide, plot 1,000 sq.m, please check rear setback, staircase width, and fire tank size..."
+            placeholder="e.g., Approach road is 12m wide, plot 1,000 sq.m, please check rear setback, staircase width, and fire tank size across all sheets..."
             className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none resize-y ${surface.input}`}
           />
         </label>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className={`text-xs ${surface.textMuted}`}>
-            Checks dimensions, setbacks, exits, tanks, STP/ETP, and state rules read directly from
-            the uploaded sheet.
+            Extracts all sheet details, title-block data, dimensions, setbacks, exits, tanks, and
+            STP/ETP limits across all uploaded files.
           </span>
           <button
             type="submit"
-            disabled={loading || !attachment}
+            disabled={loading || attachments.length === 0}
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {loading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Reading Drawing...</span>
+                <span>Reading Drawing{attachments.length > 1 ? 's' : ''}...</span>
               </>
             ) : (
               <>
                 <Ruler className="h-4 w-4" />
-                <span>Check Drawing Against State Limits</span>
+                <span>
+                  Check {attachments.length > 1 ? `${attachments.length} Drawings` : 'Drawing'}{' '}
+                  Against State Limits
+                </span>
               </>
             )}
           </button>
@@ -764,7 +1045,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
             <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
               <div className="space-y-2 min-w-0">
                 <div className={`text-xs ${surface.textMuted}`}>
-                  {reportFileName || 'Drawing'} · {reportState} Limits Only · {report.drawingType}
+                  {reportTitleLabel} · {reportState} Limits Only · {report.drawingType}
                 </div>
 
                 {report.scopeStatus === 'IN_SCOPE' ? (
@@ -837,6 +1118,37 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
 
           {report.scopeStatus === 'IN_SCOPE' && (
             <>
+              {/* All Drawing Details & Title Block Specs */}
+              {report.sheetDetails && report.sheetDetails.length > 0 && (
+                <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+                  <div>
+                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                      All Drawing Details &amp; Title Block Specs
+                    </h3>
+                    <p className={`text-xs ${surface.textMuted}`}>
+                      Every sheet metadata item, occupancy detail, area calculation, floor count,
+                      road width, and service specification extracted from your uploaded file
+                      {reportFileNames.length > 1 ? 's' : ''}.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {report.sheetDetails.map((detail, idx) => (
+                      <div
+                        key={`${detail.label}-${idx}`}
+                        className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}
+                      >
+                        <div className={`text-[11px] font-medium uppercase tracking-wide ${surface.textMuted}`}>
+                          {detail.label}
+                        </div>
+                        <div className={`text-sm font-medium break-words ${surface.textPrimary}`}>
+                          {detail.value}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {/* Errors Found, Where They Happened & How to Rectify */}
               <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -863,7 +1175,8 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
                     <span>
                       No errors or state-limit breaches were spotted on the readable portions of
-                      this drawing. Double-check any unreadable or omitted labels before filing.
+                      your uploaded drawing{reportFileNames.length > 1 ? 's' : ''}. Double-check any
+                      unreadable or omitted labels before filing.
                     </span>
                   </div>
                 ) : (
@@ -906,9 +1219,21 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                                 >
                                   Error {idx + 1}: {errItem.errorTitle}
                                 </span>
-                                <span className={`text-[11px] font-semibold ${sevColor.split(' ')[0]}`}>
-                                  {errItem.severity} Priority
-                                </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {errItem.fileName && (
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] app-radius-sm border ${surface.border} ${surface.panel} ${surface.textSecondary}`}
+                                    >
+                                      <FileText className="h-3 w-3 shrink-0" />
+                                      <span className="max-w-[180px] truncate">
+                                        {errItem.fileName}
+                                      </span>
+                                    </span>
+                                  )}
+                                  <span className={`text-[11px] font-semibold ${sevColor.split(' ')[0]}`}>
+                                    {errItem.severity} Priority
+                                  </span>
+                                </div>
                               </div>
 
                               <div
@@ -955,29 +1280,79 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                 )}
               </section>
 
-              {/* Drawing Preview (if image loaded) + State Limits Referenced */}
+              {/* Uploaded Drawings Reference Gallery + Required Modifications & State Codes */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                {attachment?.previewUrl && reportFileName === attachment.fileName && (
+                {matchingReportFiles.length > 0 && (
                   <section className={`lg:col-span-5 p-5 app-radius space-y-3 ${surface.panel}`}>
                     <h3 className={`text-sm font-semibold ${surface.textPrimary}`}>
-                      Uploaded Drawing Reference
+                      Uploaded Drawing Reference ({matchingReportFiles.length})
                     </h3>
-                    <img
-                      src={attachment.previewUrl}
-                      alt={attachment.fileName}
-                      className={`w-full max-h-[340px] object-contain app-radius-sm border bg-white/5 ${surface.border}`}
-                    />
-                    <p className={`text-[11px] truncate ${surface.textMuted}`}>
-                      {attachment.fileName}
-                    </p>
+                    <div className="space-y-3">
+                      {matchingReportFiles.map((file) => {
+                        const isPdf = file.mimeType === 'application/pdf';
+                        const pdfExpanded = openPdfIds.includes(`report-${file.id}`);
+                        return (
+                          <div
+                            key={file.id}
+                            className={`p-3 app-radius-sm border space-y-2 ${surface.border} ${surface.panelMuted}`}
+                          >
+                            {isPdf ? (
+                              <>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <FileText className="h-4 w-4 accent-text shrink-0" />
+                                    <span className={`text-xs font-medium truncate ${surface.textPrimary}`}>
+                                      {file.fileName}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => togglePdfPreview(`report-${file.id}`)}
+                                    className="text-[11px] font-medium accent-text hover:underline shrink-0"
+                                  >
+                                    {pdfExpanded ? 'Hide' : 'View PDF'}
+                                  </button>
+                                </div>
+                                <div className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+                                  {formatBytes(file.sizeBytes)}
+                                  {file.pageCount ? ` · ${file.pageCount} page${file.pageCount > 1 ? 's' : ''}` : ''}
+                                </div>
+                                {pdfExpanded && (
+                                  <iframe
+                                    src={file.previewUrl}
+                                    title={`Reference ${file.fileName}`}
+                                    className={`w-full h-[300px] app-radius-sm border bg-white ${surface.border}`}
+                                  />
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <img
+                                  src={file.previewUrl}
+                                  alt={file.fileName}
+                                  className={`w-full max-h-[260px] object-contain app-radius-sm border bg-white/5 ${surface.border}`}
+                                />
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className={`truncate ${surface.textPrimary}`}>
+                                    {file.fileName}
+                                  </span>
+                                  <span className={`tabular-nums shrink-0 ${surface.textMuted}`}>
+                                    {formatBytes(file.sizeBytes)}
+                                    {file.dimensions ? ` · ${file.dimensions}` : ''}
+                                  </span>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </section>
                 )}
 
                 <section
                   className={`${
-                    attachment?.previewUrl && reportFileName === attachment.fileName
-                      ? 'lg:col-span-7'
-                      : 'lg:col-span-12'
+                    matchingReportFiles.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
                   } p-6 app-radius space-y-4 ${surface.panel}`}
                 >
                   <div className="space-y-2">

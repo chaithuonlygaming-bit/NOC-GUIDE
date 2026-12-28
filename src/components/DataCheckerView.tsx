@@ -91,8 +91,23 @@ Acoustic Enclosure for DG Set: Not installed.`,
   },
 };
 
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_FILES = 5;
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+
+interface CheckerAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataBase64: string;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   config,
@@ -111,11 +126,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const [projectName, setProjectName] = useState('');
   const [projectType, setProjectType] = useState('');
   const [submittedData, setSubmittedData] = useState('');
-  const [attachment, setAttachment] = useState<{
-    fileName: string;
-    mimeType: string;
-    dataBase64: string;
-  } | null>(null);
+  const [attachments, setAttachments] = useState<CheckerAttachment[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -168,38 +179,77 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const picked = Array.from(e.target.files ?? []);
+    if (picked.length === 0) return;
     setFileError(null);
-    if (!ALLOWED_TYPES.includes(file.type)) {
-      setFileError('Supported files: JPG, PNG, WebP images or PDF documents.');
+
+    const remaining = MAX_FILES - attachments.length;
+    if (remaining <= 0) {
+      setFileError(`Maximum ${MAX_FILES} files allowed per check. Remove a file to add another.`);
       e.target.value = '';
       return;
     }
-    if (file.size > MAX_FILE_BYTES) {
-      setFileError('Please choose a file smaller than 4 MB.');
-      e.target.value = '';
-      return;
+
+    const errors: string[] = [];
+    const toRead: File[] = [];
+    for (const file of picked) {
+      if (!ALLOWED_TYPES.includes(file.type)) {
+        errors.push(`"${file.name}": unsupported format (use JPG, PNG, WebP, or PDF).`);
+        continue;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        errors.push(`"${file.name}": exceeds 15 MB limit (${formatBytes(file.size)}).`);
+        continue;
+      }
+      if (toRead.length >= remaining) {
+        errors.push(`Limit reached: only up to ${MAX_FILES} files can be attached at once.`);
+        break;
+      }
+      toRead.push(file);
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const base64 = result.includes(',') ? result.split(',')[1] : result;
-      setAttachment({
-        fileName: file.name,
-        mimeType: file.type,
-        dataBase64: base64,
-      });
-    };
-    reader.onerror = () => setFileError('Could not read the selected file.');
-    reader.readAsDataURL(file);
+
+    if (errors.length > 0) {
+      setFileError(errors.join(' '));
+    }
+
+    toRead.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const base64 = result.includes(',') ? result.split(',')[1] : result;
+        setAttachments((prev) => {
+          if (prev.length >= MAX_FILES) return prev;
+          return [
+            ...prev,
+            {
+              id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              fileName: file.name,
+              mimeType: file.type,
+              sizeBytes: file.size,
+              dataBase64: base64,
+            },
+          ];
+        });
+      };
+      reader.onerror = () =>
+        setFileError((prev) =>
+          prev ? `${prev} Could not read "${file.name}".` : `Could not read "${file.name}".`
+        );
+      reader.readAsDataURL(file);
+    });
+
     e.target.value = '';
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+    setFileError(null);
   };
 
   const runCheck = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!submittedData.trim() && !attachment) {
-      setError('Enter your project/client data or attach a document to analyze.');
+    if (!submittedData.trim() && attachments.length === 0) {
+      setError('Enter your project/client data or attach at least one document to analyze.');
       return;
     }
 
@@ -216,7 +266,14 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         projectName,
         projectType,
         submittedData,
-        attachment: attachment || undefined,
+        attachments:
+          attachments.length > 0
+            ? attachments.map(({ fileName, mimeType, dataBase64 }) => ({
+                fileName,
+                mimeType,
+                dataBase64,
+              }))
+            : undefined,
       });
 
       const raw = payload.report ?? {};
@@ -744,60 +801,95 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         </label>
 
         {/* Attachment & Submit Row */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,image/jpeg,image/png,image/webp"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 ${surface.panelMuted} ${surface.textPrimary}`}
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-              <span>Attach PDF or Photo</span>
-            </button>
-
-            {attachment && (
-              <div
-                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs app-radius-sm ${surface.panelMuted} ${surface.textPrimary}`}
+        <div className="space-y-3 pt-1">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".pdf,image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={attachments.length >= MAX_FILES}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 disabled:opacity-50 ${surface.panelMuted} ${surface.textPrimary}`}
               >
-                <FileText className="h-3.5 w-3.5 shrink-0" />
-                <span className="max-w-[180px] truncate">{attachment.fileName}</span>
+                <Paperclip className="h-3.5 w-3.5" />
+                <span>
+                  {attachments.length > 0
+                    ? `Add More Files (${attachments.length}/${MAX_FILES})`
+                    : 'Attach PDFs or Photos'}
+                </span>
+              </button>
+              <span className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+                Up to {MAX_FILES} files · max 15 MB each (PDF, JPG, PNG, WebP)
+              </span>
+              {attachments.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setAttachment(null)}
-                  aria-label="Remove attachment"
-                  className={`${surface.textMuted} hover:text-rose-500`}
+                  onClick={() => {
+                    setAttachments([]);
+                    setFileError(null);
+                  }}
+                  className={`text-[11px] transition-colors ${surface.textMuted} hover:text-rose-500`}
                 >
-                  <X className="h-3.5 w-3.5" />
+                  Clear all
                 </button>
-              </div>
-            )}
-            {fileError && <span className="text-xs text-rose-500">{fileError}</span>}
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Checking Standards...</span>
+                </>
+              ) : (
+                <>
+                  <ClipboardCheck className="h-4 w-4" />
+                  <span>Check NOC Eligibility &amp; Fixes</span>
+                </>
+              )}
+            </button>
           </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Checking Standards...</span>
-              </>
-            ) : (
-              <>
-                <ClipboardCheck className="h-4 w-4" />
-                <span>Check NOC Eligibility &amp; Fixes</span>
-              </>
-            )}
-          </button>
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {attachments.map((item) => (
+                <div
+                  key={item.id}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs app-radius-sm border ${surface.border} ${surface.panelMuted} ${surface.textPrimary}`}
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0 accent-text" />
+                  <span className="max-w-[200px] truncate">{item.fileName}</span>
+                  <span className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+                    {formatBytes(item.sizeBytes)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeAttachment(item.id)}
+                    aria-label={`Remove ${item.fileName}`}
+                    className={`${surface.textMuted} hover:text-rose-500`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+              <span className={`text-[11px] tabular-nums ml-1 ${surface.textMuted}`}>
+                Total: {formatBytes(attachments.reduce((sum, item) => sum + item.sizeBytes, 0))}
+              </span>
+            </div>
+          )}
+
+          {fileError && <p className="text-xs text-rose-500">{fileError}</p>}
         </div>
 
         {error && <p className="text-xs text-rose-500">{error}</p>}

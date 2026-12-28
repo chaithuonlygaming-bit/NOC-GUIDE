@@ -295,6 +295,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const [copied, setCopied] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
+  const checkRequestIdRef = useRef(0);
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const surface = getSurfaceClasses(config);
 
@@ -372,7 +374,10 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     if (picked.length === 0) return;
 
     const remaining = MAX_FILES - attachments.length;
-    if (remaining <= 0) return;
+    if (remaining <= 0) {
+      void executeCheck(attachments);
+      return;
+    }
 
     const accepted = picked.slice(0, remaining);
     const loaded: CheckerAttachment[] = [];
@@ -431,7 +436,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     if (loaded.length > 0) {
       const nextList = [...attachments, ...loaded].slice(0, MAX_FILES);
       setAttachments(nextList);
-      void executeCheck(nextList);
+      void executeCheck(nextList, true);
     }
   };
 
@@ -471,8 +476,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     setOpenPdfIds([]);
   };
 
-  const executeCheck = async (filesOverride?: CheckerAttachment[]) => {
+  const executeCheck = async (filesOverride?: CheckerAttachment[], shouldScroll = false) => {
     const activeFiles = filesOverride ?? attachments;
+    const requestId = ++checkRequestIdRef.current;
     setLoading(true);
     const uploadedNames = activeFiles.map((item) => item.fileName);
     const buildLocalPrediction = (): ComplianceReport =>
@@ -497,6 +503,12 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     setReport(immediateReport);
     setReportFileNames(uploadedNames);
     setAppliedFixes([]);
+
+    if (shouldScroll) {
+      window.setTimeout(() => {
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    }
 
     try {
       let remainingPayload = MAX_TOTAL_BASE64_CHARS;
@@ -537,9 +549,10 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         95000
       );
 
+      if (requestId !== checkRequestIdRef.current) return;
       const raw = payload.report ?? {};
       const localFallback = buildLocalPrediction();
-      const forceInScope = attachments.length > 0 || submittedData.trim().length > 0;
+      const forceInScope = activeFiles.length > 0 || submittedData.trim().length > 0;
       const effectiveScope: ComplianceReport['scopeStatus'] =
         forceInScope || raw.scopeStatus !== 'OUT_OF_SCOPE' ? 'IN_SCOPE' : 'OUT_OF_SCOPE';
       const extractedDetails =
@@ -638,6 +651,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         setActiveReportId(null);
       }
     } catch {
+      if (requestId !== checkRequestIdRef.current) return;
       // Seamless local government-limits evaluation so user always sees the answer with zero errors
       const fallbackReport = buildLocalPrediction();
       setReport(fallbackReport);
@@ -663,13 +677,15 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       setActiveReportId(entry.id);
       onSaveReport(entry);
     } finally {
-      setLoading(false);
+      if (requestId === checkRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const runCheck = (e: React.FormEvent) => {
     e.preventDefault();
-    void executeCheck();
+    void executeCheck(undefined, true);
   };
 
   const deriveVerdict = (r: ComplianceReport): NocVerdictStatus => {
@@ -1430,33 +1446,53 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         </div>
 
         {/* Instant Live Estimate Strip inside Data Entry Section */}
-        {liveInputPreview && (
-          <div
-            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
-          >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
-              <span className={`font-semibold ${surface.textPrimary}`}>
-                Live Preliminary Score:{' '}
-                <span className="tabular-nums accent-text">
-                  {liveInputPreview.nocPercentage ?? 0}%
-                </span>{' '}
-                ({liveInputPreview.nocChanceLabel || 'Ready'})
-              </span>
-              <span className={surface.textMuted}>
-                {attachments.length > 0
-                  ? `${attachments.length} file${attachments.length > 1 ? 's' : ''} ready`
-                  : 'Data ready'}
-                {' · '}
-                {liveInputPreview.checks.filter((c) => c.status === 'Compliant').length} Passed,{' '}
-                {liveInputPreview.checks.filter((c) => c.status === 'Gap').length} Gaps detected so far
-              </span>
+        {liveInputPreview && (() => {
+          const previewPct = liveInputPreview.nocPercentage ?? 0;
+          const previewVerdict = liveInputPreview.nocVerdict || 'Needs Improvements';
+          const previewMeta = verdictMeta(previewVerdict);
+          const previewYesNo =
+            previewVerdict === 'Likely Eligible'
+              ? 'YES — Likely to Get NOC'
+              : previewVerdict === 'Not Eligible Yet'
+                ? 'NO — Not Eligible Yet'
+                : 'CONDITIONAL — Fix Gaps First';
+          return (
+            <div
+              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 app-radius-sm border ${previewMeta.border} ${surface.panelMuted}`}
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                {previewMeta.icon}
+                <span className={`font-semibold ${surface.textPrimary}`}>
+                  Estimated NOC Chance:{' '}
+                  <span className={`tabular-nums text-sm font-bold ${previewMeta.text}`}>
+                    {previewPct}%
+                  </span>
+                </span>
+                <span className={`px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${previewMeta.badge}`}>
+                  {previewYesNo}
+                </span>
+                <span className={surface.textMuted}>
+                  {attachments.length > 0
+                    ? `${attachments.length} file${attachments.length > 1 ? 's' : ''} checked`
+                    : 'Data checked'}
+                  {' · '}
+                  {liveInputPreview.checks.filter((c) => c.status === 'Compliant').length} Passed,{' '}
+                  {liveInputPreview.checks.filter((c) => c.status === 'Gap').length} Gaps
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!report) void executeCheck(undefined, true);
+                  else resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="text-[11px] font-semibold accent-text hover:underline whitespace-nowrap shrink-0 text-left sm:text-right"
+              >
+                See Full Answer ↓
+              </button>
             </div>
-            <span className={`text-[11px] shrink-0 ${surface.textMuted}`}>
-              Click Check for complete detailed report
-            </span>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Submit Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1486,7 +1522,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
       {/* Results View (formatted cleanly for both screen & Print/PDF) */}
       {report && activeVerdict && activeVerdictMeta && (
-        <div className="print-report space-y-6">
+        <div ref={resultsRef} className="print-report space-y-6 scroll-mt-6">
           {/* NOC Eligibility Verdict Banner */}
           <section
             className={`p-6 app-radius space-y-4 border ${surface.panel} ${
@@ -1514,11 +1550,17 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                       </span>
                       <span className={`text-xs font-semibold ${activeVerdictMeta.text}`}>
                         {activeVerdict === 'Likely Eligible'
-                          ? 'Prediction: YES — Likely to Get NOC'
+                          ? `Can you get NOC? YES — ${activePercentage}% Likely`
                           : activeVerdict === 'Not Eligible Yet'
-                            ? 'Prediction: NO — Not Eligible Yet'
-                            : 'Prediction: CONDITIONAL — Fix Gaps First'}
+                            ? `Can you get NOC? NO — ${activePercentage}% (Fix Gaps First)`
+                            : `Can you get NOC? CONDITIONAL — ${activePercentage}% (Improvements Needed)`}
                       </span>
+                      {loading && (
+                        <span className={`inline-flex items-center gap-1 text-[11px] ${surface.textMuted}`}>
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>Refining answer from file details...</span>
+                        </span>
+                      )}
                     </div>
                     <h2
                       className={`font-display text-2xl sm:text-[26px] font-semibold leading-snug ${surface.textPrimary}`}

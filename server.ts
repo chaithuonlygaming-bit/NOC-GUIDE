@@ -2595,7 +2595,7 @@ async function createServer() {
     etag: true,
     setHeaders: (res: Response, filePath: string) => {
       if (filePath.endsWith('.html')) {
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       } else if (filePath.includes(`${path.sep}images${path.sep}`)) {
@@ -2617,7 +2617,7 @@ async function createServer() {
       app.use(express.static(distDir, staticOptions));
       app.get('*', (_req: Request, res: Response) => {
         if (fs.existsSync(distIndexFile)) {
-          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
           res.sendFile(distIndexFile);
         } else {
           res.status(503).send('Application build is unavailable.');
@@ -2628,7 +2628,7 @@ async function createServer() {
     app.use(express.static(distDir, staticOptions));
     app.get('*', (_req: Request, res: Response) => {
       if (fs.existsSync(distIndexFile)) {
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.sendFile(distIndexFile);
       } else {
         res.status(503).send('Application build is unavailable.');

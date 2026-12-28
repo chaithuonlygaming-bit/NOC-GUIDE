@@ -1143,6 +1143,19 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                   );
                 })}
               </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-black/10 dark:border-white/10 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-emerald-500 font-medium">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {attachments.length} file{attachments.length > 1 ? 's' : ''} loaded and ready for{' '}
+                    {selectedState} limit audit
+                  </span>
+                </span>
+                <span className={surface.textMuted}>
+                  Click Check Drawing below for the full detailed report
+                </span>
+              </div>
             </div>
           )}
         </div>

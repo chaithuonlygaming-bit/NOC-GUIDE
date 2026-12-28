@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -310,6 +310,25 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     };
   }, []);
 
+  const liveInputPreview = useMemo(() => {
+    if (attachments.length === 0 && submittedData.trim().length < 10) return null;
+    return buildFallbackComplianceReport({
+      domain,
+      jurisdiction: selectedState,
+      projectName,
+      projectType,
+      submittedData,
+      files: attachments.map((item) => ({
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        sizeBytes: item.sizeBytes,
+        textSnippet: item.textContent,
+        dimensions: item.dimensions,
+        pageCount: item.pageCount,
+      })),
+    });
+  }, [attachments, domain, projectName, projectType, selectedState, submittedData]);
+
   const togglePdfPreview = (id: string) => {
     setOpenPdfIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -511,7 +530,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
       const raw = payload.report ?? {};
       const localFallback = buildLocalPrediction();
-      const forceInScope = attachments.length > 0;
+      const forceInScope = attachments.length > 0 || submittedData.trim().length > 0;
       const effectiveScope: ComplianceReport['scopeStatus'] =
         forceInScope || raw.scopeStatus !== 'OUT_OF_SCOPE' ? 'IN_SCOPE' : 'OUT_OF_SCOPE';
       const extractedDetails =
@@ -1381,6 +1400,35 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Instant Live Estimate Strip inside Data Entry Section */}
+        {liveInputPreview && (
+          <div
+            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+              <span className={`font-semibold ${surface.textPrimary}`}>
+                Live Preliminary Score:{' '}
+                <span className="tabular-nums accent-text">
+                  {liveInputPreview.nocPercentage ?? 0}%
+                </span>{' '}
+                ({liveInputPreview.nocChanceLabel || 'Ready'})
+              </span>
+              <span className={surface.textMuted}>
+                {attachments.length > 0
+                  ? `${attachments.length} file${attachments.length > 1 ? 's' : ''} ready`
+                  : 'Data ready'}
+                {' · '}
+                {liveInputPreview.checks.filter((c) => c.status === 'Compliant').length} Passed,{' '}
+                {liveInputPreview.checks.filter((c) => c.status === 'Gap').length} Gaps detected so far
+              </span>
+            </div>
+            <span className={`text-[11px] shrink-0 ${surface.textMuted}`}>
+              Click Check for complete detailed report
+            </span>
+          </div>
+        )}
 
         {/* Submit Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

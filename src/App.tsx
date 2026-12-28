@@ -18,6 +18,9 @@ const CustomizerDrawer = lazy(() =>
 const DataCheckerView = lazy(() =>
   import('./components/DataCheckerView').then((m) => ({ default: m.DataCheckerView }))
 );
+const DrawingReaderView = lazy(() =>
+  import('./components/DrawingReaderView').then((m) => ({ default: m.DrawingReaderView }))
+);
 const HomeView = lazy(() =>
   import('./components/HomeView').then((m) => ({ default: m.HomeView }))
 );
@@ -231,6 +234,7 @@ export default function App() {
     { id: 'home', label: 'Home' },
     { id: 'agent', label: 'NOC Agent' },
     { id: 'checker', label: 'Data Checker' },
+    { id: 'drawings', label: 'Drawing Reader' },
     { id: 'portals', label: 'State Portals' },
     { id: 'orders', label: 'Govt Orders' },
   ];
@@ -374,6 +378,16 @@ export default function App() {
                 onDeleteReport={handleDeleteReport}
                 onClearReports={handleClearReports}
                 onUpdateAppliedFixes={handleUpdateAppliedFixes}
+              />
+            )}
+
+            {activeTab === 'drawings' && (
+              <DrawingReaderView
+                config={config}
+                selectedState={selectedState}
+                onStateChange={setSelectedState}
+                language={language}
+                onLanguageChange={setLanguage}
               />
             )}
 

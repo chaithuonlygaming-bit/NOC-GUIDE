@@ -73,6 +73,7 @@ interface ComplianceRulesDataset {
     searchTimeoutMs: number;
     updatesTimeoutMs: number;
     checkerTimeoutMs: number;
+    drawingTimeoutMs?: number;
   };
   models: {
     quickSearch: string;
@@ -85,6 +86,7 @@ interface ComplianceRulesDataset {
   strictDomainInstruction: string;
   checkerResponseSchema: Record<string, unknown>;
   dailyUpdatesResponseSchema: Record<string, unknown>;
+  drawingReviewResponseSchema?: Record<string, unknown>;
 }
 
 const loadJsonFile = <T>(relativePath: string): T => {
@@ -224,6 +226,8 @@ async function callWithRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
 const STRICT_DOMAIN_INSTRUCTION = RULES_DATA.strictDomainInstruction;
 const CHECKER_RESPONSE_SCHEMA = RULES_DATA.checkerResponseSchema;
 const DAILY_UPDATES_RESPONSE_SCHEMA = RULES_DATA.dailyUpdatesResponseSchema;
+const DRAWING_REVIEW_RESPONSE_SCHEMA = RULES_DATA.drawingReviewResponseSchema;
+const DRAWING_TIMEOUT_MS = RULES_DATA.limits.drawingTimeoutMs ?? 30000;
 
 interface DailyUpdateItem {
   headline: string;
@@ -1744,6 +1748,309 @@ async function createServer() {
         ) {
           res.status(502).json({
             error: 'The compliance report response was incomplete. Please submit the check again.',
+          });
+          return;
+        }
+        const { status, message } = formatGeminiError(err);
+        res.status(status).json({ error: message });
+      }
+    }
+  });
+
+  // 4. Drawing Reader & State-Limit Compliance Audit (image/PDF only)
+  const resolveStateOnlyPortals = (jurisdiction: string, domain: string): OfficialPortalRef[] => {
+    const target = jurisdiction.trim().toLowerCase();
+    const isNational = !target || target === 'india (national baseline)';
+    const matched = PORTALS_DATA.portalDirectory.filter((entry) => {
+      if (isNational) {
+        return entry.state.trim().toLowerCase() === 'india (national baseline)';
+      }
+      if (entry.state.trim().toLowerCase() !== target) return false;
+      return true;
+    });
+    const deptFiltered =
+      domain === 'all' ? matched : matched.filter((entry) => entry.department === domain);
+    return deptFiltered.slice(0, 6).map((entry) => ({
+      authority: entry.authority,
+      department: entry.department,
+      scope: isNational ? 'Central' : 'State',
+      url: entry.url,
+    }));
+  };
+
+  const formatStateOrdersContext = (jurisdiction: string, domain: string): string => {
+    const target = jurisdiction.trim().toLowerCase();
+    const isNational = !target || target === 'india (national baseline)';
+    const matched = ORDERS_DATA.orders.filter((order) => {
+      if (isNational) return order.scope === 'Central';
+      return order.state.trim().toLowerCase() === target;
+    });
+    const filtered = domain === 'all' ? matched : matched.filter((o) => o.department === domain);
+    if (filtered.length === 0) return '';
+    return [
+      `Official ${jurisdiction} orders/norms on file:`,
+      ...filtered.slice(0, 8).map((o) => `- [${o.department.toUpperCase()}] ${o.title} (${o.reference}) — ${o.summary}`),
+    ].join('\n');
+  };
+
+  const normalizeDrawingReview = (raw: Record<string, unknown>, stateName: string) => {
+    const allowedScope = raw.scopeStatus === 'OUT_OF_SCOPE' ? 'OUT_OF_SCOPE' : 'IN_SCOPE';
+    const allowedVerdicts = new Set([
+      'Compliant with State Limits',
+      'Modifications Required',
+      'Major Errors Found',
+      'More Details Needed',
+      'Out of Scope',
+    ]);
+    const allowedStatuses = new Set([
+      'Within Limit',
+      'Exceeds / Shortfall',
+      'Missing / Unreadable',
+      'Verify',
+    ]);
+    const allowedSeverities = new Set(['High', 'Medium', 'Low']);
+
+    if (allowedScope === 'OUT_OF_SCOPE') {
+      return {
+        scopeStatus: 'OUT_OF_SCOPE' as const,
+        drawingType: 'Not a Drawing',
+        stateComplianceVerdict: 'Out of Scope' as const,
+        modificationsRequired: false,
+        verdictHeadline: 'Coming soon',
+        verdictSummary: 'Coming soon',
+        stateLimitsUsed: [] as string[],
+        extractedDimensions: [] as Array<{
+          item: string;
+          valueRead: string;
+          stateLimit: string;
+          status: string;
+          reference: string;
+        }>,
+        errors: [] as Array<{
+          severity: string;
+          errorTitle: string;
+          whereItHappened: string;
+          foundValue: string;
+          requiredStateLimit: string;
+          howToRectify: string;
+        }>,
+        modificationsList: [] as string[],
+        disclaimer:
+          'Upload a building, site, floor, elevation, fire safety, STP/ETP, or construction drawing (image or PDF) to check against state limits.',
+      };
+    }
+
+    const rawDimensions = Array.isArray(raw.extractedDimensions) ? raw.extractedDimensions : [];
+    const extractedDimensions = rawDimensions
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => {
+        const statusStr = typeof item.status === 'string' ? item.status : 'Verify';
+        return {
+          item: typeof item.item === 'string' ? item.item : 'Drawing Parameter',
+          valueRead: typeof item.valueRead === 'string' ? item.valueRead : 'Not clearly readable',
+          stateLimit: typeof item.stateLimit === 'string' ? item.stateLimit : `Verify ${stateName} limit`,
+          status: allowedStatuses.has(statusStr) ? statusStr : 'Verify',
+          reference: typeof item.reference === 'string' ? item.reference : `${stateName} rules`,
+        };
+      });
+
+    const rawErrors = Array.isArray(raw.errors) ? raw.errors : [];
+    const errors = rawErrors
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => {
+        const sev = typeof item.severity === 'string' ? item.severity : 'Medium';
+        return {
+          severity: allowedSeverities.has(sev) ? sev : 'Medium',
+          errorTitle: typeof item.errorTitle === 'string' ? item.errorTitle : 'Drawing Discrepancy',
+          whereItHappened:
+            typeof item.whereItHappened === 'string'
+              ? item.whereItHappened
+              : 'Refer to uploaded drawing sheet',
+          foundValue: typeof item.foundValue === 'string' ? item.foundValue : 'Not specified',
+          requiredStateLimit:
+            typeof item.requiredStateLimit === 'string'
+              ? item.requiredStateLimit
+              : `Verify exact ${stateName} limit`,
+          howToRectify:
+            typeof item.howToRectify === 'string'
+              ? item.howToRectify
+              : 'Update the drawing sheet and resubmit for review.',
+        };
+      });
+
+    const rawVerdict =
+      typeof raw.stateComplianceVerdict === 'string' ? raw.stateComplianceVerdict : '';
+    const stateComplianceVerdict = allowedVerdicts.has(rawVerdict) && rawVerdict !== 'Out of Scope'
+      ? rawVerdict
+      : errors.some((e) => e.severity === 'High')
+        ? 'Major Errors Found'
+        : errors.length > 0
+          ? 'Modifications Required'
+          : extractedDimensions.length === 0
+            ? 'More Details Needed'
+            : 'Compliant with State Limits';
+
+    const modificationsRequired =
+      typeof raw.modificationsRequired === 'boolean'
+        ? raw.modificationsRequired
+        : errors.length > 0 || stateComplianceVerdict !== 'Compliant with State Limits';
+
+    const stateLimitsUsed = Array.isArray(raw.stateLimitsUsed)
+      ? raw.stateLimitsUsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : [];
+
+    const modificationsList = Array.isArray(raw.modificationsList)
+      ? raw.modificationsList.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : errors.map((e) => `${e.whereItHappened}: ${e.howToRectify}`);
+
+    return {
+      scopeStatus: 'IN_SCOPE' as const,
+      drawingType:
+        typeof raw.drawingType === 'string' && raw.drawingType.trim()
+          ? raw.drawingType.trim()
+          : 'Building / Technical Drawing',
+      stateComplianceVerdict,
+      modificationsRequired,
+      verdictHeadline:
+        typeof raw.verdictHeadline === 'string' && raw.verdictHeadline.trim()
+          ? raw.verdictHeadline.trim()
+          : `${stateName} Drawing Review: ${stateComplianceVerdict}`,
+      verdictSummary:
+        typeof raw.verdictSummary === 'string' && raw.verdictSummary.trim()
+          ? raw.verdictSummary.trim()
+          : `Reviewed the uploaded drawing strictly against ${stateName} standards.`,
+      stateLimitsUsed,
+      extractedDimensions,
+      errors,
+      modificationsList,
+      disclaimer:
+        typeof raw.disclaimer === 'string' && raw.disclaimer.trim()
+          ? raw.disclaimer.trim()
+          : `Preliminary review strictly against ${stateName} limits only. Final sanction must be confirmed on the official ${stateName} portal with a licensed architect/engineer.`,
+    };
+  };
+
+  app.post('/api/noc/drawing-review', async (req: Request, res: Response) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const rawDomain = typeof body.domain === 'string' ? body.domain.toLowerCase() : 'all';
+      const domain = ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all';
+      const jurisdiction =
+        typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
+          ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
+          : 'India (National Baseline)';
+      const projectType =
+        typeof body.projectType === 'string' ? body.projectType.trim().slice(0, 140) : '';
+      const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 5000) : '';
+
+      const attachment = body.attachment as
+        | { mimeType?: string; dataBase64?: string; fileName?: string }
+        | undefined;
+
+      if (!attachment || !attachment.dataBase64) {
+        res.status(400).json({
+          error: 'Please upload a drawing image (JPG, PNG, WebP) or PDF file to analyze.',
+        });
+        return;
+      }
+
+      const mimeType = typeof attachment.mimeType === 'string' ? attachment.mimeType : '';
+      const dataBase64 = typeof attachment.dataBase64 === 'string' ? attachment.dataBase64 : '';
+      const fileName =
+        typeof attachment.fileName === 'string' ? attachment.fileName.slice(0, 120) : 'drawing';
+
+      if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+        res.status(400).json({
+          error: 'Unsupported drawing format. Upload a JPG, PNG, WebP image, or PDF drawing.',
+        });
+        return;
+      }
+      if (dataBase64.length > MAX_BASE64_LENGTH) {
+        res.status(400).json({
+          error: 'Drawing file is too large. Please keep the image or PDF under 4 MB.',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+      const statePortals = resolveStateOnlyPortals(jurisdiction, domain);
+      const stateOrdersBlock = formatStateOrdersContext(jurisdiction, domain);
+
+      const prompt = [
+        `STRICT STATE DRAWING AUDIT — CHECK ONLY AGAINST ${jurisdiction.toUpperCase()} LIMITS.`,
+        `Focus area: ${domain === 'all' ? 'Building Bye-Laws, Fire Safety/NOC, Environment Clearance & PCB' : domainLabel(domain)}.`,
+        `Language requirement: ${getLanguageInstruction(body.language)}`,
+        `Uploaded drawing file: ${fileName}`,
+        projectType ? `Building / Project Type: ${projectType}` : '',
+        notes ? `Additional notes from user: ${notes}` : '',
+        stateOrdersBlock,
+        formatOfficialPortalsPrompt(statePortals),
+        '',
+        'Instructions:',
+        '1. Inspect the uploaded image or PDF carefully. First confirm whether it is a technical/architectural/engineering/site/floor/elevation/section/fire/STP/ETP/plumbing/electrical/construction drawing or building specification sheet. If it is completely unrelated (e.g., selfie, meme, food photo, movie poster, receipt), set scopeStatus to "OUT_OF_SCOPE", drawingType to "Not a Drawing", stateComplianceVerdict to "Out of Scope", modificationsRequired to false, verdictHeadline and verdictSummary to "Coming soon", and all arrays to [].',
+        `2. Evaluate the drawing STRICTLY against ${jurisdiction} state building bye-laws, state Fire Act / NOC rules, state SEIAA / Environment norms, and state PCB norms ONLY (referencing NBC 2016 / central baseline ONLY where ${jurisdiction} adopts it—never apply another state's limits).`,
+        '3. Read ONLY dimensions, labels, setbacks, heights, staircase widths, exit widths, corridor widths, room sizes, parking bays, water tank capacities, STP/ETP sizes, green belt/open areas, stack heights, legends, and title block details that are ACTUALLY visible on the drawing. NEVER invent fake measurements. If a dimension or label is missing, cropped, or blurry/unreadable, list its valueRead as "Missing on drawing" or "Unreadable" and set status to "Missing / Unreadable".',
+        '4. Set stateComplianceVerdict clearly ("Compliant with State Limits", "Modifications Required", "Major Errors Found", or "More Details Needed") and set modificationsRequired accurately (true/false).',
+        '5. For EVERY error, violation, shortfall, conflict, or missing mandatory item found, add an entry in errors that explicitly specifies:',
+        '   - severity ("High", "Medium", or "Low")',
+        '   - errorTitle (short clear title)',
+        '   - whereItHappened (exact location on the drawing: e.g., "Ground Floor Plan — North/Rear Setback", "Staircase Shaft A near Lobby", "Title Block / Area Statement", "Terrace Floor — Fire Tank", "Basement Ramp", "Page 2 — STP Layout", "Right Elevation")',
+        '   - foundValue (exact value read from the drawing, or "Missing / Not shown")',
+        `   - requiredStateLimit (exact ${jurisdiction} limit/standard required)`,
+        '   - howToRectify (specific step-by-step fix telling the architect/engineer exactly what to change or add on the drawing sheet).',
+        '6. Populate stateLimitsUsed with the exact state codes/bye-laws/acts checked, extractedDimensions with every checked item, and modificationsList with concise prioritized action items.',
+        `7. Keep the disclaimer honest: note that this is a preliminary visual review strictly against ${jurisdiction} limits and does not replace official stamping/sanction.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const interaction = await withTimeout(
+        callWithRetry(() =>
+          ai.interactions.create({
+            model: RULES_DATA.models.dataChecker,
+            input: [
+              {
+                type: mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
+                mime_type: mimeType,
+                data: dataBase64,
+              },
+              { type: 'text' as const, text: prompt },
+            ],
+            system_instruction: STRICT_DOMAIN_INSTRUCTION,
+            generation_config: { thinking_level: 'minimal' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: DRAWING_REVIEW_RESPONSE_SCHEMA,
+            },
+            store: false,
+          })
+        ),
+        DRAWING_TIMEOUT_MS,
+        'DRAWING_TIMEOUT'
+      );
+
+      const rawText = extractAllModelText(interaction);
+      const parsed = extractJsonObject(rawText);
+      const report = normalizeDrawingReview(parsed, jurisdiction);
+
+      if (!res.headersSent) {
+        res.json({ report, statePortals });
+      }
+    } catch (err) {
+      if (!res.headersSent) {
+        if (err instanceof Error && err.message === 'DRAWING_TIMEOUT') {
+          res.status(504).json({
+            error: 'Drawing analysis took too long. Try a clearer or smaller image/PDF and retry.',
+          });
+          return;
+        }
+        if (
+          err instanceof SyntaxError ||
+          (err instanceof Error && err.message === 'EMPTY_JSON_RESPONSE')
+        ) {
+          res.status(502).json({
+            error: 'The drawing review response was incomplete. Please try analyzing again.',
           });
           return;
         }

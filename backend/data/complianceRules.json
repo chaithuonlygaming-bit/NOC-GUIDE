@@ -22,7 +22,8 @@
     "liveSearchAttemptTimeoutMs": 10000,
     "searchTimeoutMs": 12000,
     "updatesTimeoutMs": 18000,
-    "checkerTimeoutMs": 20000
+    "checkerTimeoutMs": 20000,
+    "drawingTimeoutMs": 30000
   },
   "models": {
     "quickSearch": "gemini-3.5-flash-lite",
@@ -197,5 +198,92 @@
       }
     },
     "required": ["summary", "departments"]
+  },
+  "drawingReviewResponseSchema": {
+    "type": "object",
+    "properties": {
+      "scopeStatus": {
+        "type": "string",
+        "enum": ["IN_SCOPE", "OUT_OF_SCOPE"]
+      },
+      "drawingType": { "type": "string" },
+      "stateComplianceVerdict": {
+        "type": "string",
+        "enum": [
+          "Compliant with State Limits",
+          "Modifications Required",
+          "Major Errors Found",
+          "More Details Needed",
+          "Out of Scope"
+        ]
+      },
+      "modificationsRequired": { "type": "boolean" },
+      "verdictHeadline": { "type": "string" },
+      "verdictSummary": { "type": "string" },
+      "stateLimitsUsed": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "extractedDimensions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "item": { "type": "string" },
+            "valueRead": { "type": "string" },
+            "stateLimit": { "type": "string" },
+            "status": {
+              "type": "string",
+              "enum": ["Within Limit", "Exceeds / Shortfall", "Missing / Unreadable", "Verify"]
+            },
+            "reference": { "type": "string" }
+          },
+          "required": ["item", "valueRead", "stateLimit", "status", "reference"]
+        }
+      },
+      "errors": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "severity": {
+              "type": "string",
+              "enum": ["High", "Medium", "Low"]
+            },
+            "errorTitle": { "type": "string" },
+            "whereItHappened": { "type": "string" },
+            "foundValue": { "type": "string" },
+            "requiredStateLimit": { "type": "string" },
+            "howToRectify": { "type": "string" }
+          },
+          "required": [
+            "severity",
+            "errorTitle",
+            "whereItHappened",
+            "foundValue",
+            "requiredStateLimit",
+            "howToRectify"
+          ]
+        }
+      },
+      "modificationsList": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "disclaimer": { "type": "string" }
+    },
+    "required": [
+      "scopeStatus",
+      "drawingType",
+      "stateComplianceVerdict",
+      "modificationsRequired",
+      "verdictHeadline",
+      "verdictSummary",
+      "stateLimitsUsed",
+      "extractedDimensions",
+      "errors",
+      "modificationsList",
+      "disclaimer"
+    ]
   }
 }

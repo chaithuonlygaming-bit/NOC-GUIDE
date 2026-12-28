@@ -13,6 +13,7 @@ export type BackgroundKind = 'wallpaper' | 'gradient' | 'solid' | 'custom';
 export type ActiveTab =
   | 'agent'
   | 'checker'
+  | 'drawings'
   | 'portals'
   | 'orders'
   | 'home'
@@ -141,6 +142,55 @@ export interface SavedReportEntry {
   savedAt: string;
   report: ComplianceReport;
   appliedFixes: number[];
+}
+
+export type DrawingStateVerdict =
+  | 'Compliant with State Limits'
+  | 'Modifications Required'
+  | 'Major Errors Found'
+  | 'More Details Needed'
+  | 'Out of Scope';
+
+export interface DrawingDimensionCheck {
+  item: string;
+  valueRead: string;
+  stateLimit: string;
+  status: 'Within Limit' | 'Exceeds / Shortfall' | 'Missing / Unreadable' | 'Verify';
+  reference: string;
+}
+
+export interface DrawingErrorItem {
+  severity: 'High' | 'Medium' | 'Low';
+  errorTitle: string;
+  whereItHappened: string;
+  foundValue: string;
+  requiredStateLimit: string;
+  howToRectify: string;
+}
+
+export interface DrawingReviewReport {
+  scopeStatus: 'IN_SCOPE' | 'OUT_OF_SCOPE';
+  drawingType: string;
+  stateComplianceVerdict: DrawingStateVerdict;
+  modificationsRequired: boolean;
+  verdictHeadline: string;
+  verdictSummary: string;
+  stateLimitsUsed: string[];
+  extractedDimensions: DrawingDimensionCheck[];
+  errors: DrawingErrorItem[];
+  modificationsList: string[];
+  disclaimer: string;
+}
+
+export interface SavedDrawingReviewEntry {
+  id: string;
+  fileName: string;
+  projectType: string;
+  jurisdiction: string;
+  domain: NocDomain;
+  savedAt: string;
+  report: DrawingReviewReport;
+  fixedErrors: number[];
 }
 
 export interface WallpaperOption {

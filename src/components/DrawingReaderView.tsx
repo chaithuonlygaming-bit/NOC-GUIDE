@@ -66,6 +66,7 @@ interface UploadedDrawingFile {
 }
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_TOTAL_BASE64_CHARS = 48 * 1024 * 1024;
 const MAX_FILES = 5;
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 const SAVED_DRAWINGS_KEY = 'chaithu_saved_drawing_reviews_v1';
@@ -320,7 +321,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
           dataBase64 = await readBase64(file);
           if (isImgMime) {
             dimensions = await readImageDimensions(previewUrl);
-            if (!ALLOWED_TYPES.includes(mimeType) || file.size > 10 * 1024 * 1024) {
+            if (!ALLOWED_TYPES.includes(mimeType) || file.size > 4 * 1024 * 1024) {
               const converted = await convertOrCompressImage(previewUrl);
               if (converted && converted.base64) {
                 dataBase64 = converted.base64;
@@ -416,52 +417,85 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
       });
 
     try {
-      const payload = await safeFetchJson<{
-        report?: Partial<DrawingReviewReport>;
-        statePortals?: OfficialPortalRef[];
-      }>('/api/noc/drawing-review', {
-        domain,
-        jurisdiction: selectedState,
-        language,
-        projectType,
-        notes,
-        attachments: attachments.map(
-          ({ fileName, mimeType, dataBase64, textContent, sizeBytes, dimensions, pageCount }) => ({
+      let remainingPayload = MAX_TOTAL_BASE64_CHARS;
+      const serializedAttachments = attachments.map(
+        ({ fileName, mimeType, dataBase64, textContent, sizeBytes, dimensions, pageCount }) => {
+          const includeBase64 =
+            dataBase64 && dataBase64.length <= remainingPayload ? dataBase64 : '';
+          remainingPayload -= includeBase64.length;
+          return {
             fileName,
             mimeType,
-            dataBase64,
+            dataBase64: includeBase64,
             textContent,
             sizeBytes,
             dimensions,
             pageCount,
-          })
-        ),
-      }, 95000);
+          };
+        }
+      );
+
+      const payload = await safeFetchJson<{
+        report?: Partial<DrawingReviewReport>;
+        statePortals?: OfficialPortalRef[];
+      }>(
+        '/api/noc/drawing-review',
+        {
+          domain,
+          jurisdiction: selectedState,
+          language,
+          projectType,
+          notes,
+          attachments: serializedAttachments,
+        },
+        95000
+      );
 
       const raw = payload.report ?? {};
+      const localFallback = buildLocalDrawing();
       const nextReport: DrawingReviewReport = {
-        scopeStatus: raw.scopeStatus === 'OUT_OF_SCOPE' ? 'OUT_OF_SCOPE' : 'IN_SCOPE',
+        scopeStatus: 'IN_SCOPE',
         drawingType:
-          typeof raw.drawingType === 'string' && raw.drawingType
+          typeof raw.drawingType === 'string' && raw.drawingType && raw.drawingType !== 'Not a Drawing'
             ? raw.drawingType
-            : 'Building / Technical Drawing',
+            : localFallback.drawingType,
         stateComplianceVerdict:
-          (raw.stateComplianceVerdict as DrawingStateVerdict) || 'More Details Needed',
-        modificationsRequired: Boolean(raw.modificationsRequired),
+          raw.stateComplianceVerdict && raw.stateComplianceVerdict !== 'Out of Scope'
+            ? (raw.stateComplianceVerdict as DrawingStateVerdict)
+            : localFallback.stateComplianceVerdict,
+        modificationsRequired:
+          typeof raw.modificationsRequired === 'boolean'
+            ? raw.modificationsRequired
+            : localFallback.modificationsRequired,
         verdictHeadline:
-          typeof raw.verdictHeadline === 'string' ? raw.verdictHeadline : 'Drawing check complete',
-        verdictSummary: typeof raw.verdictSummary === 'string' ? raw.verdictSummary : '',
-        stateLimitsUsed: Array.isArray(raw.stateLimitsUsed) ? raw.stateLimitsUsed : [],
-        sheetDetails: Array.isArray(raw.sheetDetails) ? raw.sheetDetails : [],
-        extractedDimensions: Array.isArray(raw.extractedDimensions)
-          ? raw.extractedDimensions
-          : [],
-        errors: Array.isArray(raw.errors) ? raw.errors : [],
-        modificationsList: Array.isArray(raw.modificationsList) ? raw.modificationsList : [],
+          typeof raw.verdictHeadline === 'string' && raw.verdictHeadline.trim() && raw.verdictHeadline !== 'Coming soon'
+            ? raw.verdictHeadline
+            : localFallback.verdictHeadline,
+        verdictSummary:
+          typeof raw.verdictSummary === 'string' && raw.verdictSummary.trim() && raw.verdictSummary !== 'Coming soon'
+            ? raw.verdictSummary
+            : localFallback.verdictSummary,
+        stateLimitsUsed:
+          Array.isArray(raw.stateLimitsUsed) && raw.stateLimitsUsed.length > 0
+            ? raw.stateLimitsUsed
+            : localFallback.stateLimitsUsed,
+        sheetDetails:
+          Array.isArray(raw.sheetDetails) && raw.sheetDetails.length > 0
+            ? raw.sheetDetails
+            : localFallback.sheetDetails,
+        extractedDimensions:
+          Array.isArray(raw.extractedDimensions) && raw.extractedDimensions.length > 0
+            ? raw.extractedDimensions
+            : localFallback.extractedDimensions,
+        errors: Array.isArray(raw.errors) ? raw.errors : localFallback.errors,
+        modificationsList:
+          Array.isArray(raw.modificationsList) && raw.modificationsList.length > 0
+            ? raw.modificationsList
+            : localFallback.modificationsList,
         disclaimer:
-          typeof raw.disclaimer === 'string'
+          typeof raw.disclaimer === 'string' && raw.disclaimer.trim()
             ? raw.disclaimer
-            : `Preliminary check strictly against ${selectedState} limits only.`,
+            : localFallback.disclaimer,
       };
 
       setReport(nextReport);
@@ -1037,19 +1071,33 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                                 Format
                               </span>
                               <span className={`font-medium ${surface.textPrimary}`}>
-                                {isPdf ? 'PDF Document' : 'Image Sheet'}
+                                {isPdf
+                                  ? 'PDF Document'
+                                  : file.isImage
+                                    ? 'Image Sheet'
+                                    : file.fileName.toLowerCase().endsWith('.dxf')
+                                      ? 'CAD / DXF Drawing'
+                                      : 'Drawing / Data File'}
                               </span>
                             </div>
                             <div>
                               <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
-                                {isPdf ? 'Estimated Pages' : 'Dimensions'}
+                                {isPdf
+                                  ? 'Estimated Pages'
+                                  : file.isImage
+                                    ? 'Dimensions'
+                                    : 'Content Read'}
                               </span>
                               <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
                                 {isPdf
                                   ? file.pageCount
                                     ? `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`
                                     : 'Multi/Single'
-                                  : file.dimensions || 'Reading...'}
+                                  : file.isImage
+                                    ? file.dimensions || 'Image ready'
+                                    : file.textContent
+                                      ? `${file.textContent.length.toLocaleString()} chars`
+                                      : 'Ready'}
                               </span>
                             </div>
                             <div>

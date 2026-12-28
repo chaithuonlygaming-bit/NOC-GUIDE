@@ -97,17 +97,31 @@ export function extractReadableTextFromBase64(dataBase64: string, mimeType: stri
 
   const parts: string[] = [];
   if (mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
-    // Extract literal strings used in PDF Tj / TJ operators
+    // Extract literal strings used in PDF Tj operators
     const parenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
     let m: RegExpExecArray | null;
-    while ((m = parenRegex.exec(latin)) !== null && parts.length < 400) {
+    while ((m = parenRegex.exec(latin)) !== null && parts.length < 500) {
       const txt = unescapePdfString(m[1]).trim();
       if (txt.length >= 2 && /[A-Za-z0-9]/.test(txt)) parts.push(txt);
+    }
+    // Extract literal strings inside PDF TJ array operators: [(Hello) -20 (World)] TJ
+    const tjArrayRegex = /\[((?:[^\]\\]|\\.)*)\]\s*TJ/g;
+    while ((m = tjArrayRegex.exec(latin)) !== null && parts.length < 600) {
+      const inner = m[1];
+      const strRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+      let sm: RegExpExecArray | null;
+      const chunks: string[] = [];
+      while ((sm = strRe.exec(inner)) !== null) {
+        const chunk = unescapePdfString(sm[1]);
+        if (chunk) chunks.push(chunk);
+      }
+      const joined = chunks.join('').replace(/\s+/g, ' ').trim();
+      if (joined.length >= 2 && /[A-Za-z0-9]/.test(joined)) parts.push(joined);
     }
     if (parts.length < 10) {
       // Also pull generic parenthesized PDF text segments
       const genericRegex = /\(([^()\\]{3,140}(?:\\.[^()\\]{0,80})*)\)/g;
-      while ((m = genericRegex.exec(latin)) !== null && parts.length < 300) {
+      while ((m = genericRegex.exec(latin)) !== null && parts.length < 400) {
         const txt = unescapePdfString(m[1]).trim();
         if (/^[A-Za-z0-9\s.,:;/%()°'"_+\-\u00b0]+$/.test(txt) && /[A-Za-z]{2,}/.test(txt)) {
           parts.push(txt);
@@ -115,7 +129,7 @@ export function extractReadableTextFromBase64(dataBase64: string, mimeType: stri
       }
     }
     if (parts.length > 0) {
-      return Array.from(new Set(parts)).join(' \n').slice(0, 10000);
+      return Array.from(new Set(parts)).join(' \n').slice(0, 12000);
     }
   }
 
@@ -193,6 +207,14 @@ interface ParsedMetrics {
   stackHeightM: number | null;
   hasAcoustic: boolean | null;
   openHazWaste: boolean;
+  roadWidthM: number | null;
+  corridorWidthM: number | null;
+  tds: number | null;
+  noiseDb: number | null;
+  pm10: number | null;
+  pm25: number | null;
+  processWastewaterKld: number | null;
+  industryCategory: string | null;
   mentionsFire: boolean;
   mentionsEnv: boolean;
   mentionsPcb: boolean;
@@ -280,6 +302,23 @@ function parseMetrics(text: string): ParsedMetrics {
   }
 
   const openHazWaste = /open\s+drums|hazardous\s+waste[^.\n]{0,30}open/i.test(text);
+  const roadWidthM = parseNumber(text, [
+    /(?:approach\s*)?road\s*width\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*(?:m|meter|metre|mtrs?)/i,
+    /abutting\s*road\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*m/i,
+  ]);
+  const corridorWidthM = parseNumber(text, [
+    /corridor\s*(?:width)?\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*(?:m|meter|metre|mtrs?)/i,
+    /exit\s*passage\s*(?:width)?\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*m/i,
+  ]);
+  const tds = parseNumber(text, [/\bTDS\s*[:=\-]?\s*([\d,]+(?:\.\d+)?)\s*(?:mg\/l|ppm)?/i]);
+  const noiseDb = parseNumber(text, [/\bnoise(?:\s*level)?\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*dB/i]);
+  const pm10 = parseNumber(text, [/\bPM\s*10\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*(?:µg|ug|mg)/i]);
+  const pm25 = parseNumber(text, [/\bPM\s*2\.5\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*(?:µg|ug|mg)/i]);
+  const processWastewaterKld = parseNumber(text, [
+    /process\s*(?:wastewater|effluent)\s*[:=\-]?\s*([\d,]+(?:\.\d+)?)\s*kld/i,
+  ]);
+  const catMatch = text.match(/\b(red|orange|green|white)\s*category\b/i);
+  const industryCategory = catMatch ? catMatch[1][0].toUpperCase() + catMatch[1].slice(1).toLowerCase() : null;
 
   return {
     heightM,
@@ -309,6 +348,14 @@ function parseMetrics(text: string): ParsedMetrics {
     stackHeightM,
     hasAcoustic,
     openHazWaste,
+    roadWidthM,
+    corridorWidthM,
+    tds,
+    noiseDb,
+    pm10,
+    pm25,
+    processWastewaterKld,
+    industryCategory,
     mentionsFire:
       heightM !== null ||
       stairCount !== null ||
@@ -541,6 +588,67 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
       });
     }
 
+    if (metrics.terraceTankL !== null) {
+      const req = isHighRise ? 10000 : 5000;
+      const ok = metrics.terraceTankL >= req;
+      checks.push({
+        parameter: 'Overhead Terrace Fire Tank',
+        submittedValue: `${metrics.terraceTankL.toLocaleString()} L`,
+        governmentStandard: `Minimum ${req.toLocaleString()} L dedicated terrace tank`,
+        status: ok ? 'Compliant' : 'Gap',
+        reference: 'NBC 2016 Part 4, Table 7',
+      });
+      if (ok) {
+        fireOk++;
+      } else {
+        fireGaps++;
+        fireIssues.push(`Terrace fire tank ${metrics.terraceTankL.toLocaleString()} L is below ${req.toLocaleString()} L.`);
+        suggestions.push({
+          field: 'Overhead Terrace Fire Tank',
+          currentValue: `${metrics.terraceTankL.toLocaleString()} L`,
+          suggestedModification: `Upgrade to >= ${req.toLocaleString()} L (10,000–25,000 L for high-rise)`,
+          rationale: 'NBC 2016 Part 4 Table 7 requires adequate dedicated down-comer/wet-riser reserve.',
+        });
+        improvements.push(`Increase overhead terrace fire tank from ${metrics.terraceTankL.toLocaleString()} L to at least ${req.toLocaleString()} L.`);
+      }
+    }
+
+    if (metrics.corridorWidthM !== null) {
+      const req = /hospital|institutional|assembly/i.test(combinedText) ? 2.0 : isHighRise ? 1.5 : 1.25;
+      const ok = metrics.corridorWidthM >= req;
+      checks.push({
+        parameter: 'Corridor / Exit Passage Width',
+        submittedValue: `${metrics.corridorWidthM} m`,
+        governmentStandard: `Minimum ${req} m clear width`,
+        status: ok ? 'Compliant' : 'Gap',
+        reference: 'NBC 2016 Part 4, Clause 4.4',
+      });
+      if (ok) fireOk++;
+      else {
+        fireGaps++;
+        fireIssues.push(`Corridor width ${metrics.corridorWidthM} m is below ${req} m minimum.`);
+        improvements.push(`Widen main exit corridor from ${metrics.corridorWidthM} m to at least ${req} m.`);
+      }
+    }
+
+    if (metrics.roadWidthM !== null) {
+      const req = isHighRise ? 12 : 9;
+      const ok = metrics.roadWidthM >= req;
+      checks.push({
+        parameter: 'Approach Road Width',
+        submittedValue: `${metrics.roadWidthM} m`,
+        governmentStandard: `Typically >= ${req} m for high-rise/commercial access`,
+        status: ok ? 'Compliant' : 'Gap',
+        reference: `${jurisdiction} Building Bye-Laws / NBC Part 4`,
+      });
+      if (ok) fireOk++;
+      else {
+        fireGaps++;
+        fireIssues.push(`Approach road width ${metrics.roadWidthM} m is below typical ${req} m requirement.`);
+        improvements.push(`Verify permissible building height/FSI against the ${metrics.roadWidthM} m approach road under ${jurisdiction} bye-laws.`);
+      }
+    }
+
     if (metrics.hasStandbyPump === false) {
       fireGaps++;
       checks.push({
@@ -771,6 +879,108 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
       });
       pcbIssues.push('Hazardous waste stored in open drums instead of covered bunded shed.');
       improvements.push('Move hazardous waste into a covered, labeled, impervious bunded shed with authorized TSDF disposal agreement.');
+    }
+
+    if (metrics.tds !== null) {
+      const ok = metrics.tds <= 2100;
+      checks.push({
+        parameter: 'Effluent TDS',
+        submittedValue: `${metrics.tds.toLocaleString()} mg/L`,
+        governmentStandard: '<= 2,100 mg/L (general discharge baseline)',
+        status: ok ? 'Compliant' : 'Gap',
+        reference: 'EPA 1986 / CPCB Standards',
+      });
+      if (ok) pcbOk++;
+      else {
+        pcbGaps++;
+        pcbIssues.push(`TDS ${metrics.tds.toLocaleString()} mg/L exceeds 2,100 mg/L limit.`);
+        improvements.push(`Install RO/MEE or ZLD treatment to bring TDS from ${metrics.tds.toLocaleString()} mg/L down to <= 2,100 mg/L.`);
+      }
+    }
+
+    if (metrics.etpKld !== null && metrics.processWastewaterKld !== null) {
+      const ok = metrics.etpKld >= metrics.processWastewaterKld;
+      checks.push({
+        parameter: 'ETP Capacity vs. Process Wastewater',
+        submittedValue: `${metrics.etpKld} KLD ETP / ${metrics.processWastewaterKld} KLD effluent`,
+        governmentStandard: 'ETP capacity >= 100% of daily process wastewater',
+        status: ok ? 'Compliant' : 'Gap',
+        reference: 'CPCB / SPCB CTE & CTO Guidelines',
+      });
+      if (ok) pcbOk++;
+      else {
+        pcbGaps++;
+        pcbIssues.push(`ETP capacity (${metrics.etpKld} KLD) is below process wastewater (${metrics.processWastewaterKld} KLD).`);
+        improvements.push(`Expand ETP capacity from ${metrics.etpKld} KLD to at least ${Math.ceil(metrics.processWastewaterKld * 1.15)} KLD.`);
+      }
+    }
+
+    if (metrics.noiseDb !== null) {
+      const isResidential = /residential|housing|apartment/i.test(combinedText);
+      const isCommercial = /commercial|office|mall|arcade/i.test(combinedText);
+      const req = isResidential ? 55 : isCommercial ? 65 : 75;
+      const ok = metrics.noiseDb <= req;
+      checks.push({
+        parameter: 'Ambient / DG Noise Level',
+        submittedValue: `${metrics.noiseDb} dB(A)`,
+        governmentStandard: `<= ${req} dB(A) daytime limit`,
+        status: ok ? 'Compliant' : 'Gap',
+        reference: 'Noise Pollution Rules, 2000',
+      });
+      if (ok) pcbOk++;
+      else {
+        pcbGaps++;
+        pcbIssues.push(`Noise level ${metrics.noiseDb} dB(A) exceeds ${req} dB(A) daytime limit.`);
+        improvements.push(`Reduce equipment noise from ${metrics.noiseDb} dB(A) to <= ${req} dB(A) using acoustic enclosures/silencers.`);
+      }
+    }
+
+    if (metrics.pm10 !== null) {
+      const ok = metrics.pm10 <= 100;
+      checks.push({
+        parameter: 'Ambient PM10',
+        submittedValue: `${metrics.pm10} µg/m³`,
+        governmentStandard: '<= 100 µg/m³ (24-hr NAAQS)',
+        status: ok ? 'Compliant' : 'Gap',
+        reference: 'CPCB NAAQS 2009',
+      });
+      if (ok) pcbOk++;
+      else {
+        pcbGaps++;
+        pcbIssues.push(`PM10 (${metrics.pm10} µg/m³) exceeds 100 µg/m³ NAAQS limit.`);
+        improvements.push('Add dust suppression, bag filters, or cyclone collectors to bring PM10 <= 100 µg/m³.');
+      }
+    }
+
+    if (metrics.pm25 !== null) {
+      const ok = metrics.pm25 <= 60;
+      checks.push({
+        parameter: 'Ambient PM2.5',
+        submittedValue: `${metrics.pm25} µg/m³`,
+        governmentStandard: '<= 60 µg/m³ (24-hr NAAQS)',
+        status: ok ? 'Compliant' : 'Gap',
+        reference: 'CPCB NAAQS 2009',
+      });
+      if (ok) pcbOk++;
+      else {
+        pcbGaps++;
+        pcbIssues.push(`PM2.5 (${metrics.pm25} µg/m³) exceeds 60 µg/m³ NAAQS limit.`);
+        improvements.push('Upgrade particulate filtration and fugitive dust control to bring PM2.5 <= 60 µg/m³.');
+      }
+    }
+
+    if (metrics.industryCategory) {
+      const isWhite = metrics.industryCategory === 'White';
+      checks.push({
+        parameter: 'CPCB Industry Category',
+        submittedValue: `${metrics.industryCategory} Category`,
+        governmentStandard: isWhite
+          ? 'White category needs intimation only (exempt from CTE/CTO)'
+          : 'Red/Orange/Green require CTE before construction & CTO before operation',
+        status: isWhite ? 'Compliant' : 'Review',
+        reference: 'CPCB Modified Categorization',
+      });
+      if (isWhite) pcbOk++;
     }
   }
 

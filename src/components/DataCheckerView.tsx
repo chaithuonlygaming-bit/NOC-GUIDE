@@ -103,6 +103,7 @@ Acoustic Enclosure for DG Set: Not installed.`,
 };
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_TOTAL_BASE64_CHARS = 48 * 1024 * 1024;
 const MAX_FILES = 5;
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
@@ -374,7 +375,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           dataBase64 = await readBase64(file);
           if (isImgMime) {
             dimensions = await readImageDimensions(previewUrl);
-            if (!ALLOWED_TYPES.includes(mimeType) || file.size > 10 * 1024 * 1024) {
+            if (!ALLOWED_TYPES.includes(mimeType) || file.size > 4 * 1024 * 1024) {
               const converted = await convertOrCompressImage(previewUrl);
               if (converted && converted.base64) {
                 dataBase64 = converted.base64;
@@ -469,63 +470,100 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       });
 
     try {
-      const payload = await safeFetchJson<{
-        report?: Partial<ComplianceReport>;
-        officialPortals?: OfficialPortalRef[];
-      }>('/api/noc/check', {
-        domain,
-        jurisdiction: selectedState,
-        language,
-        projectName,
-        projectType,
-        submittedData,
-        attachments:
-          attachments.length > 0
-            ? attachments.map(
-                ({ fileName, mimeType, dataBase64, textContent, sizeBytes, dimensions, pageCount }) => ({
+      let remainingPayload = MAX_TOTAL_BASE64_CHARS;
+      const serializedAttachments =
+        attachments.length > 0
+          ? attachments.map(
+              ({ fileName, mimeType, dataBase64, textContent, sizeBytes, dimensions, pageCount }) => {
+                const includeBase64 =
+                  dataBase64 && dataBase64.length <= remainingPayload ? dataBase64 : '';
+                remainingPayload -= includeBase64.length;
+                return {
                   fileName,
                   mimeType,
-                  dataBase64,
+                  dataBase64: includeBase64,
                   textContent,
                   sizeBytes,
                   dimensions,
                   pageCount,
-                })
-              )
-            : undefined,
-      }, 95000);
+                };
+              }
+            )
+          : undefined;
+
+      const payload = await safeFetchJson<{
+        report?: Partial<ComplianceReport>;
+        officialPortals?: OfficialPortalRef[];
+      }>(
+        '/api/noc/check',
+        {
+          domain,
+          jurisdiction: selectedState,
+          language,
+          projectName,
+          projectType,
+          submittedData,
+          attachments: serializedAttachments,
+        },
+        95000
+      );
 
       const raw = payload.report ?? {};
+      const localFallback = buildLocalPrediction();
+      const forceInScope = attachments.length > 0;
+      const effectiveScope: ComplianceReport['scopeStatus'] =
+        forceInScope || raw.scopeStatus !== 'OUT_OF_SCOPE' ? 'IN_SCOPE' : 'OUT_OF_SCOPE';
+      const extractedDetails =
+        Array.isArray(raw.extractedDetails) && raw.extractedDetails.length > 0
+          ? raw.extractedDetails
+          : localFallback.extractedDetails || [];
+      const checks =
+        Array.isArray(raw.checks) && raw.checks.length > 0 ? raw.checks : localFallback.checks;
       const nextReport: ComplianceReport = {
-        scopeStatus: raw.scopeStatus === 'OUT_OF_SCOPE' ? 'OUT_OF_SCOPE' : 'IN_SCOPE',
-        domain: raw.domain || 'mixed',
-        readinessLevel: raw.readinessLevel || 'Needs Revisions',
-        nocVerdict: raw.nocVerdict,
+        scopeStatus: effectiveScope,
+        domain: raw.domain || localFallback.domain,
+        readinessLevel: raw.readinessLevel || localFallback.readinessLevel,
+        nocVerdict:
+          raw.nocVerdict && raw.nocVerdict !== 'Out of Scope'
+            ? raw.nocVerdict
+            : localFallback.nocVerdict,
         verdictHeadline:
-          typeof raw.verdictHeadline === 'string' ? raw.verdictHeadline : undefined,
+          typeof raw.verdictHeadline === 'string' && raw.verdictHeadline.trim() && raw.verdictHeadline !== 'Coming soon'
+            ? raw.verdictHeadline
+            : localFallback.verdictHeadline,
         verdictExplanation:
-          typeof raw.verdictExplanation === 'string' ? raw.verdictExplanation : undefined,
-        predictionConfidence: raw.predictionConfidence,
+          typeof raw.verdictExplanation === 'string' && raw.verdictExplanation.trim() && raw.verdictExplanation !== 'Coming soon'
+            ? raw.verdictExplanation
+            : localFallback.verdictExplanation,
+        predictionConfidence: raw.predictionConfidence || localFallback.predictionConfidence,
         authorityLimitsBasis:
-          typeof raw.authorityLimitsBasis === 'string'
+          typeof raw.authorityLimitsBasis === 'string' && raw.authorityLimitsBasis.trim()
             ? raw.authorityLimitsBasis
-            : `${selectedState} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`,
-        improvementsToGetNoc: Array.isArray(raw.improvementsToGetNoc)
-          ? raw.improvementsToGetNoc
-          : undefined,
-        departmentVerdicts: Array.isArray(raw.departmentVerdicts)
-          ? raw.departmentVerdicts
-          : undefined,
-        extractedDetails: Array.isArray(raw.extractedDetails) ? raw.extractedDetails : [],
-        summary: typeof raw.summary === 'string' ? raw.summary : 'Compliance review completed.',
-        checks: Array.isArray(raw.checks) ? raw.checks : [],
+            : localFallback.authorityLimitsBasis,
+        improvementsToGetNoc:
+          Array.isArray(raw.improvementsToGetNoc) && raw.improvementsToGetNoc.length > 0
+            ? raw.improvementsToGetNoc
+            : localFallback.improvementsToGetNoc,
+        departmentVerdicts:
+          Array.isArray(raw.departmentVerdicts) && raw.departmentVerdicts.length > 0
+            ? raw.departmentVerdicts
+            : localFallback.departmentVerdicts,
+        extractedDetails,
+        summary:
+          typeof raw.summary === 'string' && raw.summary.trim()
+            ? raw.summary
+            : localFallback.summary,
+        checks,
         flawsAndChanges: Array.isArray(raw.flawsAndChanges) ? raw.flawsAndChanges : [],
         suggestions: Array.isArray(raw.suggestions) ? raw.suggestions : [],
-        checklist: Array.isArray(raw.checklist) ? raw.checklist : [],
+        checklist:
+          Array.isArray(raw.checklist) && raw.checklist.length > 0
+            ? raw.checklist
+            : localFallback.checklist,
         disclaimer:
-          typeof raw.disclaimer === 'string'
+          typeof raw.disclaimer === 'string' && raw.disclaimer.trim()
             ? raw.disclaimer
-            : 'Preliminary prediction based on official government authority limits. Confirm final approval conditions on the official department portal.',
+            : localFallback.disclaimer,
       };
       setReport(nextReport);
       setReportFileNames(uploadedNames);
@@ -1204,19 +1242,33 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                                 Type
                               </span>
                               <span className={`font-medium ${surface.textPrimary}`}>
-                                {isPdf ? 'PDF Document' : 'Image Photo'}
+                                {isPdf
+                                  ? 'PDF Document'
+                                  : file.isImage
+                                    ? 'Image Photo'
+                                    : file.fileName.toLowerCase().endsWith('.dxf')
+                                      ? 'CAD / DXF Drawing'
+                                      : 'Data / Text File'}
                               </span>
                             </div>
                             <div>
                               <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
-                                {isPdf ? 'Estimated Pages' : 'Dimensions'}
+                                {isPdf
+                                  ? 'Estimated Pages'
+                                  : file.isImage
+                                    ? 'Dimensions'
+                                    : 'Content Read'}
                               </span>
                               <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
                                 {isPdf
                                   ? file.pageCount
                                     ? `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`
                                     : 'Multi/Single'
-                                  : file.dimensions || 'Reading...'}
+                                  : file.isImage
+                                    ? file.dimensions || 'Image ready'
+                                    : file.textContent
+                                      ? `${file.textContent.length.toLocaleString()} chars`
+                                      : 'Ready'}
                               </span>
                             </div>
                             <div>
@@ -1320,8 +1372,12 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                         {activeVerdictMeta.icon}
                         <span>{activeVerdict}</span>
                       </span>
-                      <span className={`text-xs font-medium ${surface.textMuted}`}>
-                        Will You Get the NOC?
+                      <span className={`text-xs font-semibold ${activeVerdictMeta.text}`}>
+                        {activeVerdict === 'Likely Eligible'
+                          ? 'Prediction: YES — Likely to Get NOC'
+                          : activeVerdict === 'Not Eligible Yet'
+                            ? 'Prediction: NO — Not Eligible Yet'
+                            : 'Prediction: CONDITIONAL — Fix Gaps First'}
                       </span>
                     </div>
                     <h2
@@ -1397,6 +1453,24 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                     </span>
                   )}
                 </div>
+                {report.checks.length > 0 && (() => {
+                  const total = report.checks.length;
+                  const passedPct = (report.checks.filter((c) => c.status === 'Compliant').length / total) * 100;
+                  const gapPct = (report.checks.filter((c) => c.status === 'Gap').length / total) * 100;
+                  const reviewPct = (report.checks.filter((c) => c.status === 'Review').length / total) * 100;
+                  const missingPct = Math.max(0, 100 - passedPct - gapPct - reviewPct);
+                  return (
+                    <div
+                      className="flex h-2 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10"
+                      aria-label="Government limits compliance breakdown"
+                    >
+                      {passedPct > 0 && <div className="bg-emerald-500 h-full" style={{ width: `${passedPct}%` }} />}
+                      {gapPct > 0 && <div className="bg-rose-500 h-full" style={{ width: `${gapPct}%` }} />}
+                      {reviewPct > 0 && <div className="bg-sky-500 h-full" style={{ width: `${reviewPct}%` }} />}
+                      {missingPct > 0 && <div className="bg-amber-500/80 h-full" style={{ width: `${missingPct}%` }} />}
+                    </div>
+                  );
+                })()}
                 <p className={`text-sm leading-relaxed ${surface.textPrimary}`}>
                   <span className={`text-xs font-semibold uppercase tracking-wide mr-2 ${surface.textMuted}`}>
                     Prediction from Government Limits

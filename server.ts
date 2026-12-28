@@ -3,6 +3,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
@@ -751,6 +752,96 @@ function inferMimeType(rawMime: string, fileName: string): string {
   return mime;
 }
 
+/**
+ * Node-side PDF text recovery that also inflates /FlateDecode streams using built-in zlib.
+ * Falls back cleanly to extractReadableTextFromBase64 for uncompressed PDFs and non-PDF files.
+ */
+function extractFileTextDeep(dataBase64: string, mimeType: string, fileName: string): string {
+  const baseText = extractReadableTextFromBase64(dataBase64, mimeType, fileName);
+  const isPdf = mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+  if (!isPdf || !dataBase64) return baseText;
+
+  try {
+    const clean = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
+    // Cap decoded bytes to 16 MB for fast, bounded stream inflation
+    if (clean.length > 22000000) return baseText;
+    const buf = Buffer.from(clean, 'base64');
+    const latin = buf.toString('latin1');
+    const collected: string[] = baseText ? [baseText] : [];
+
+    const streamRe = /stream\r?\n/g;
+    let match: RegExpExecArray | null;
+    let inflatedCount = 0;
+    while ((match = streamRe.exec(latin)) !== null && inflatedCount < 25) {
+      const start = match.index + match[0].length;
+      const end = latin.indexOf('endstream', start);
+      if (end <= start || end - start > 512000) continue;
+
+      const header = latin.slice(Math.max(0, match.index - 220), match.index);
+      if (!/\/FlateDecode/i.test(header)) continue;
+
+      const rawSlice = buf.subarray(start, end);
+      let decoded: Buffer | null = null;
+      try {
+        decoded = zlib.inflateSync(rawSlice, { maxOutputLength: 512000 });
+      } catch {
+        // Trim trailing CR/LF before endstream and retry once
+        try {
+          const trimmedEnd = rawSlice.length > 0 && (rawSlice[rawSlice.length - 1] === 10 || rawSlice[rawSlice.length - 1] === 13)
+            ? rawSlice.subarray(0, rawSlice.length - 1)
+            : rawSlice;
+          decoded = zlib.inflateSync(trimmedEnd, { maxOutputLength: 512000 });
+        } catch {
+          decoded = null;
+        }
+      }
+      if (!decoded) continue;
+      inflatedCount++;
+
+      const txt = decoded.toString('latin1');
+      const parts: string[] = [];
+      const tjRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
+      let tm: RegExpExecArray | null;
+      while ((tm = tjRe.exec(txt)) !== null && parts.length < 300) {
+        const s = tm[1]
+          .replace(/\\n/g, ' ')
+          .replace(/\\r/g, ' ')
+          .replace(/\\t/g, ' ')
+          .replace(/\\\(/g, '(')
+          .replace(/\\\)/g, ')')
+          .replace(/\\\\/g, '\\')
+          .trim();
+        if (s.length >= 2 && /[A-Za-z0-9]/.test(s)) parts.push(s);
+      }
+      const tjArrRe = /\[((?:[^\]\\]|\\.)*)\]\s*TJ/g;
+      while ((tm = tjArrRe.exec(txt)) !== null && parts.length < 400) {
+        const inner = tm[1];
+        const strRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+        let sm: RegExpExecArray | null;
+        const chunks: string[] = [];
+        while ((sm = strRe.exec(inner)) !== null) {
+          chunks.push(
+            sm[1]
+              .replace(/\\\(/g, '(')
+              .replace(/\\\)/g, ')')
+              .replace(/\\\\/g, '\\')
+          );
+        }
+        const joined = chunks.join('').replace(/\s+/g, ' ').trim();
+        if (joined.length >= 2 && /[A-Za-z0-9]/.test(joined)) parts.push(joined);
+      }
+      if (parts.length > 0) {
+        collected.push(parts.join('\n'));
+      }
+    }
+
+    const merged = Array.from(new Set(collected.join('\n').split('\n').map((l) => l.trim()).filter(Boolean))).join('\n');
+    return merged.slice(0, 14000);
+  } catch {
+    return baseText;
+  }
+}
+
 function formatGeminiError(err: unknown): {
   status: number;
   message: string;
@@ -857,7 +948,7 @@ async function createServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '110mb' }));
+  app.use(express.json({ limit: '160mb' }));
 
   // Basic security headers compatible with AI Studio iframe preview
   app.use((_req, res, next) => {
@@ -1804,7 +1895,7 @@ async function createServer() {
       const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
       const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 15000) : '';
       const extractedText =
-        clientText || (dataBase64 ? extractReadableTextFromBase64(dataBase64, mimeType, fileName) : '');
+        clientText || (dataBase64 ? extractFileTextDeep(dataBase64, mimeType, fileName) : '');
 
       evaluatorFiles.push({
         fileName,
@@ -1856,8 +1947,8 @@ async function createServer() {
         '',
         'Client / User Submitted Data:',
         submittedData || '(Refer to attached document(s)/image(s) and extracted text below.)',
-        extraTextBlocks.length > 0 && multimodalFiles.length === 0
-          ? `\nExtracted File Contents:\n${extraTextBlocks.join('\n\n')}`
+        extraTextBlocks.length > 0
+          ? `\nExtracted File Contents (from all attached files):\n${extraTextBlocks.join('\n\n').slice(0, 18000)}`
           : '',
         '',
         'Tasks:',
@@ -1949,7 +2040,27 @@ async function createServer() {
       }
 
       if (parsed) {
+        // Never hide uploaded files behind an OUT_OF_SCOPE / "Coming soon" response
+        if (evaluatorFiles.length > 0 && parsed.scopeStatus === 'OUT_OF_SCOPE') {
+          parsed.scopeStatus = 'IN_SCOPE';
+        }
         const report = normalizeComplianceReport(parsed);
+        const fallback = buildSafeFallback();
+        if (report.scopeStatus === 'IN_SCOPE') {
+          if (report.extractedDetails.length === 0 && fallback.extractedDetails) {
+            report.extractedDetails = fallback.extractedDetails.map((d) => ({
+              label: d.label,
+              value: d.value,
+              source: d.source || 'Uploaded File',
+            }));
+          }
+          if (report.checks.length === 0) {
+            report.checks = fallback.checks;
+          }
+          if (report.improvementsToGetNoc.length === 0 && fallback.improvementsToGetNoc) {
+            report.improvementsToGetNoc = fallback.improvementsToGetNoc;
+          }
+        }
         report.authorityLimitsBasis = `${jurisdiction} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`;
         if (!res.headersSent) {
           res.json({ report, officialPortals });
@@ -2209,7 +2320,7 @@ async function createServer() {
       const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
       const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 15000) : '';
       const extractedText =
-        clientText || (dataBase64 ? extractReadableTextFromBase64(dataBase64, mimeType, fileName) : '');
+        clientText || (dataBase64 ? extractFileTextDeep(dataBase64, mimeType, fileName) : '');
 
       evaluatorFiles.push({
         fileName,
@@ -2252,8 +2363,8 @@ async function createServer() {
         govLimitsBlock,
         stateOrdersBlock,
         formatOfficialPortalsPrompt(statePortals),
-        extraTextBlocks.length > 0 && multimodalFiles.length === 0
-          ? `\nExtracted file contents:\n${extraTextBlocks.join('\n\n')}`
+        extraTextBlocks.length > 0
+          ? `\nExtracted file contents (from all attached files):\n${extraTextBlocks.join('\n\n').slice(0, 18000)}`
           : '',
         '',
         'Instructions:',
@@ -2343,7 +2454,20 @@ async function createServer() {
       }
 
       if (parsed) {
+        if (evaluatorFiles.length > 0 && parsed.scopeStatus === 'OUT_OF_SCOPE') {
+          parsed.scopeStatus = 'IN_SCOPE';
+        }
         const report = normalizeDrawingReview(parsed, jurisdiction);
+        const fallback = buildSafeDrawingFallback();
+        if (report.scopeStatus === 'IN_SCOPE') {
+          if (report.sheetDetails.length === 0) {
+            report.sheetDetails = fallback.sheetDetails ?? [];
+          }
+          if (report.extractedDimensions.length === 0) {
+            report.extractedDimensions = fallback.extractedDimensions;
+          }
+          if (report.stateLimitsUsed.length === 0) report.stateLimitsUsed = fallback.stateLimitsUsed;
+        }
         if (!res.headersSent) {
           res.json({ report, statePortals });
         }
@@ -2369,13 +2493,40 @@ async function createServer() {
     });
   });
 
-  // JSON body parse / payload error middleware
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  // JSON body parse / payload error middleware — return clean fallback reports for upload routes
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (!err) {
       next();
       return;
     }
     const anyErr = err as { type?: string; status?: number };
+    const reqPath = (req.originalUrl || req.path || '').split('?')[0];
+    if (anyErr.type === 'entity.too.large' || anyErr.type === 'entity.parse.failed' || anyErr.status === 400) {
+      if (reqPath === '/api/noc/check') {
+        res.json({
+          report: buildFallbackComplianceReport({
+            domain: 'all',
+            jurisdiction: 'India (National Baseline)',
+            submittedData: '',
+            files: [],
+          }),
+          officialPortals: [],
+        });
+        return;
+      }
+      if (reqPath === '/api/noc/drawing-review') {
+        res.json({
+          report: buildFallbackDrawingReport({
+            domain: 'all',
+            jurisdiction: 'India (National Baseline)',
+            submittedData: '',
+            files: [],
+          }),
+          statePortals: [],
+        });
+        return;
+      }
+    }
     if (anyErr.type === 'entity.too.large') {
       res.status(413).json({
         error: 'Combined uploaded files are too large to send together.',

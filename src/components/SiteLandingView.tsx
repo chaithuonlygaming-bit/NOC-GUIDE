@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Building2,
   Droplets,
@@ -7,10 +8,12 @@ import {
   Globe,
   Loader2,
   Phone,
+  RefreshCw,
   Send,
   Square,
   Trash2,
   Trees,
+  X,
   Zap,
 } from 'lucide-react';
 import { INDIA_STATES, LANGUAGE_OPTIONS } from '../data/states';
@@ -22,7 +25,12 @@ import {
   OfficialPortalRef,
   ThemeConfig,
 } from '../types';
-import { getSurfaceClasses, streamNocAsk } from '../utils/storage';
+import {
+  FriendlyErrorInfo,
+  getSurfaceClasses,
+  streamNocAsk,
+  toFriendlyError,
+} from '../utils/storage';
 
 interface SiteLandingViewProps {
   config: ThemeConfig;
@@ -167,9 +175,10 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
   const [domain, setDomain] = useState<NocDomain>('all');
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [streaming, setStreaming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FriendlyErrorInfo | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const lastRequestRef = useRef<{ prompt: string; domain: NocDomain } | null>(null);
   const handledQueryIdRef = useRef<number | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const doubtsSectionRef = useRef<HTMLElement | null>(null);
@@ -216,6 +225,7 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    lastRequestRef.current = { prompt: cleaned, domain: targetDomain };
     setDomain(targetDomain);
     setError(null);
     setQuestion('');
@@ -326,11 +336,10 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
         }
         return;
       }
-      const message =
-        err instanceof Error ? err.message : 'Unable to get an answer right now.';
-      setError(message);
+      const friendly = toFriendlyError(err, 'checker');
+      setError(friendly);
       syncBot({
-        text: message,
+        text: `${friendly.message}\n\nWhy it happened: ${friendly.reason}\nHow to rectify: ${friendly.howToFix}`,
         isError: true,
         sources: [],
       });
@@ -558,7 +567,56 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
               </div>
             </div>
 
-            {error && <p className="text-xs text-rose-500">{error}</p>}
+            {error && (
+              <div className="p-4 app-radius-sm bg-amber-500/10 border border-amber-500/35 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div className="space-y-1.5">
+                      <p className={`font-semibold text-sm ${surface.textPrimary}`}>
+                        {error.message}
+                      </p>
+                      <p className={surface.textSecondary}>
+                        <span className={`font-semibold ${surface.textPrimary}`}>
+                          Why it happened:
+                        </span>{' '}
+                        {error.reason}
+                      </p>
+                      <p className={surface.textSecondary}>
+                        <span className={`font-semibold ${surface.textPrimary}`}>
+                          How to rectify:
+                        </span>{' '}
+                        {error.howToFix}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    aria-label="Dismiss notice"
+                    className={`p-1 app-radius-sm transition-colors ${surface.textMutedHover}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {lastRequestRef.current && (
+                  <div className="pl-6">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const last = lastRequestRef.current;
+                        if (last) void askInline(last.prompt, last.domain);
+                      }}
+                      disabled={streaming}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium app-radius-sm transition-colors ${surface.panelMuted} ${surface.textPrimary}`}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Retry Question</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* One-tap example doubts tailored to the active tab */}
             <div className={`pt-3 border-t ${surface.border} flex flex-wrap items-center gap-2`}>
@@ -627,7 +685,7 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
                           msg.role === 'user'
                             ? 'accent-bg'
                             : msg.isError
-                              ? 'bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-200'
+                              ? `bg-amber-500/10 border border-amber-500/35 ${surface.textPrimary}`
                               : `${surface.panelMuted} ${surface.textPrimary}`
                         }`}
                       >

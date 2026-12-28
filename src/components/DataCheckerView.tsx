@@ -36,7 +36,12 @@ import {
   SavedReportEntry,
   ThemeConfig,
 } from '../types';
-import { getSurfaceClasses, safeFetchJson } from '../utils/storage';
+import {
+  FriendlyErrorInfo,
+  getSurfaceClasses,
+  safeFetchJson,
+  toFriendlyError,
+} from '../utils/storage';
 
 interface DataCheckerViewProps {
   config: ThemeConfig;
@@ -196,6 +201,17 @@ function readBase64(file: File): Promise<string> {
   });
 }
 
+function resolveFileMime(file: File): string {
+  const mime = (file.type || '').trim().toLowerCase();
+  if (ALLOWED_TYPES.includes(mime)) return mime;
+  const lower = (file.name || '').trim().toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return mime;
+}
+
 export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   config,
   initialDomain = 'all',
@@ -216,9 +232,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const [attachments, setAttachments] = useState<CheckerAttachment[]>([]);
   const [openPdfIds, setOpenPdfIds] = useState<string[]>([]);
   const [isDragging, setIsDragging] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<FriendlyErrorInfo | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FriendlyErrorInfo | null>(null);
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
   const [report, setReport] = useState<ComplianceReport | null>(null);
   const [reportFileNames, setReportFileNames] = useState<string[]>([]);
@@ -291,44 +307,56 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
     const remaining = MAX_FILES - attachments.length;
     if (remaining <= 0) {
-      setFileError(`Maximum ${MAX_FILES} files allowed per check. Remove a file to add another.`);
+      setFileError({
+        message: `Maximum ${MAX_FILES} files already attached.`,
+        reason: `Each check accepts up to ${MAX_FILES} PDFs or photos at a time.`,
+        howToFix: 'Remove one of the attached files if you want to swap in a different file, or run a separate check.',
+      });
       return;
     }
 
-    const errors: string[] = [];
-    const accepted: File[] = [];
+    const rejectedReasons: string[] = [];
+    const accepted: Array<{ file: File; mimeType: string }> = [];
+    let hadUnsupported = false;
+    let hadOversize = false;
+    let hadLimit = false;
     for (const file of picked) {
-      if (!ALLOWED_TYPES.includes(file.type)) {
-        errors.push(`"${file.name}": unsupported format (use JPG, PNG, WebP, or PDF).`);
+      const mimeType = resolveFileMime(file);
+      if (!ALLOWED_TYPES.includes(mimeType)) {
+        hadUnsupported = true;
+        rejectedReasons.push(`"${file.name}" (${mimeType || 'unknown format'})`);
         continue;
       }
       if (file.size > MAX_FILE_BYTES) {
-        errors.push(`"${file.name}": exceeds 15 MB limit (${formatBytes(file.size)}).`);
+        hadOversize = true;
+        rejectedReasons.push(`"${file.name}" (${formatBytes(file.size)})`);
         continue;
       }
       if (accepted.length >= remaining) {
-        errors.push(`Limit reached: only up to ${MAX_FILES} files can be attached at once.`);
+        hadLimit = true;
+        rejectedReasons.push(`"${file.name}" (over ${MAX_FILES}-file limit)`);
         break;
       }
-      accepted.push(file);
+      accepted.push({ file, mimeType });
     }
 
     const loaded: CheckerAttachment[] = [];
-    for (const file of accepted) {
+    let hadReadFailure = false;
+    for (const { file, mimeType } of accepted) {
       try {
         const previewUrl = URL.createObjectURL(file);
         previewUrlsRef.current.add(previewUrl);
         const [dataBase64, dimensions, pageCount] = await Promise.all([
           readBase64(file),
-          file.type.startsWith('image/')
+          mimeType.startsWith('image/')
             ? readImageDimensions(previewUrl)
             : Promise.resolve(undefined),
-          file.type === 'application/pdf' ? estimatePdfPages(file) : Promise.resolve(null),
+          mimeType === 'application/pdf' ? estimatePdfPages(file) : Promise.resolve(null),
         ]);
         loaded.push({
           id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           fileName: file.name,
-          mimeType: file.type,
+          mimeType,
           sizeBytes: file.size,
           lastModified: file.lastModified || 0,
           dataBase64,
@@ -336,16 +364,29 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           dimensions,
           pageCount,
         });
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : `Could not read "${file.name}".`);
+      } catch {
+        hadReadFailure = true;
+        rejectedReasons.push(`"${file.name}" (could not be read)`);
       }
     }
 
     if (loaded.length > 0) {
       setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_FILES));
     }
-    if (errors.length > 0) {
-      setFileError(errors.join(' '));
+    if (rejectedReasons.length > 0) {
+      const fixParts: string[] = [];
+      if (hadUnsupported) fixParts.push('Convert unsupported files to PDF, JPG, PNG, or WebP.');
+      if (hadOversize) fixParts.push('Compress files above 15 MB (150–200 DPI works well) or split large PDFs.');
+      if (hadLimit) fixParts.push(`Remove extra files to stay within ${MAX_FILES} files per check.`);
+      if (hadReadFailure) fixParts.push('Confirm the file is not password-protected, open, or corrupted, then re-upload it.');
+      setFileError({
+        message:
+          loaded.length > 0
+            ? `${loaded.length} file${loaded.length > 1 ? 's' : ''} added — ${rejectedReasons.length} could not be added.`
+            : `Could not attach ${rejectedReasons.join(', ')}.`,
+        reason: `Affected file(s): ${rejectedReasons.join(', ')}.`,
+        howToFix: fixParts.join(' '),
+      });
     }
   };
 
@@ -387,10 +428,13 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     setFileError(null);
   };
 
-  const runCheck = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeCheck = async () => {
     if (!submittedData.trim() && attachments.length === 0) {
-      setError('Enter your project/client data or attach at least one document to analyze.');
+      setError({
+        message: 'Add project details or attach a PDF/photo before checking.',
+        reason: 'Both the submitted data box and file attachments are currently empty.',
+        howToFix: 'Paste your building/project specs above, click one of the example buttons, or attach up to 5 PDFs/photos (15 MB each).',
+      });
       return;
     }
 
@@ -415,7 +459,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 dataBase64,
               }))
             : undefined,
-      });
+      }, 95000);
 
       const raw = payload.report ?? {};
       const nextReport: ComplianceReport = {
@@ -473,10 +517,15 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         setActiveReportId(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to run compliance check.');
+      setError(toFriendlyError(err, 'checker'));
     } finally {
       setLoading(false);
     }
+  };
+
+  const runCheck = (e: React.FormEvent) => {
+    e.preventDefault();
+    void executeCheck();
   };
 
   const deriveVerdict = (r: ComplianceReport): NocVerdictStatus => {
@@ -1155,7 +1204,30 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           )}
         </div>
 
-        {fileError && <p className="text-xs text-rose-500">{fileError}</p>}
+        {fileError && (
+          <div className={`p-4 app-radius-sm border border-amber-500/35 bg-amber-500/10 space-y-1.5`}>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-500">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{fileError.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFileError(null)}
+                aria-label="Dismiss notice"
+                className={`${surface.textMuted} hover:text-amber-500`}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className={`text-xs ${surface.textSecondary}`}>
+              <span className="font-semibold">Why it happened:</span> {fileError.reason}
+            </p>
+            <p className={`text-xs ${surface.textPrimary}`}>
+              <span className="font-semibold accent-text">How to rectify:</span> {fileError.howToFix}
+            </p>
+          </div>
+        )}
 
         {/* Submit Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1182,7 +1254,40 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           </button>
         </div>
 
-        {error && <p className="text-xs text-rose-500">{error}</p>}
+        {error && (
+          <div className={`p-4 app-radius-sm border border-amber-500/35 bg-amber-500/10 space-y-2`}>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-500">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{error.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                aria-label="Dismiss guidance"
+                className={`${surface.textMuted} hover:text-amber-500`}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className={`text-xs ${surface.textSecondary}`}>
+              <span className="font-semibold">Why it happened:</span> {error.reason}
+            </p>
+            <p className={`text-xs ${surface.textPrimary}`}>
+              <span className="font-semibold accent-text">How to rectify:</span> {error.howToFix}
+            </p>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => void executeCheck()}
+                disabled={loading}
+                className={`px-3 py-1.5 text-xs font-medium app-radius-sm border ${surface.border} ${surface.panel} ${surface.textPrimary} hover:opacity-90`}
+              >
+                Retry Check
+              </button>
+            </div>
+          </div>
+        )}
       </form>
 
       {/* Results View (formatted cleanly for both screen & Print/PDF) */}

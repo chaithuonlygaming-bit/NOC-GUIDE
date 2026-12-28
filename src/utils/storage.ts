@@ -291,10 +291,67 @@ export function saveSavedReports(reports: SavedReportEntry[]): void {
   }
 }
 
+export interface FriendlyErrorInfo {
+  message: string;
+  reason: string;
+  howToFix: string;
+  status?: number;
+}
+
+export class ApiRequestError extends Error {
+  reason: string;
+  howToFix: string;
+  status?: number;
+
+  constructor(info: FriendlyErrorInfo) {
+    super(info.message);
+    this.name = 'ApiRequestError';
+    this.reason = info.reason;
+    this.howToFix = info.howToFix;
+    this.status = info.status;
+  }
+}
+
+export function toFriendlyError(err: unknown, context: 'checker' | 'drawing' = 'checker'): FriendlyErrorInfo {
+  if (err instanceof ApiRequestError) {
+    return {
+      message: err.message,
+      reason: err.reason,
+      howToFix: err.howToFix,
+      status: err.status,
+    };
+  }
+  const msg = err instanceof Error ? err.message : '';
+  const lower = msg.toLowerCase();
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
+    return {
+      message: 'Could not reach the checking service.',
+      reason: 'Your internet connection dropped briefly, or the server was restarting while uploading the file.',
+      howToFix: 'Check your internet connection, wait a few seconds, and click the button again (or try a smaller file if uploading multiple large PDFs).',
+    };
+  }
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return {
+      message: 'Reading your files took longer than expected.',
+      reason: 'Large PDFs, high-resolution images, or multiple files uploaded together take more time to scan.',
+      howToFix:
+        context === 'drawing'
+          ? 'Upload 1–2 sheets at a time, compress the PDF/image below 8–10 MB, or export clearer JPG/PNG pages and retry.'
+          : 'Try checking fewer files at once (1–2 files), reduce PDF size below 8–10 MB, or paste key numbers in the text box and retry.',
+    };
+  }
+  return {
+    message: msg || 'Could not complete the check this time.',
+    reason: 'An unexpected interruption happened while reading your submitted data or file.',
+    howToFix:
+      'Wait a moment and retry. If uploading a PDF, confirm it is not password-protected or corrupted, or try uploading it as a JPG/PNG image.',
+  };
+}
+
 export async function safeFetchJson<T>(
   url: string,
   body: Record<string, unknown>,
-  timeoutMs = 55000
+  timeoutMs = 95000
 ): Promise<T> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -309,24 +366,57 @@ export async function safeFetchJson<T>(
 
     const contentType = response.headers.get('content-type') || '';
     const isJson = contentType.includes('application/json');
-    const payload = isJson ? await response.json().catch(() => ({})) : {};
+    const payload = isJson ? ((await response.json().catch(() => ({}))) as Record<string, unknown>) : {};
 
     if (!response.ok) {
       const serverMsg =
-        payload && typeof payload === 'object' && typeof (payload as { error?: unknown }).error === 'string'
-          ? (payload as { error: string }).error
-          : `Request failed with status ${response.status}.`;
-      throw new Error(serverMsg);
+        typeof payload.error === 'string' && payload.error.trim()
+          ? payload.error.trim()
+          : `Request could not be completed (status ${response.status}).`;
+      const reason =
+        typeof payload.reason === 'string' && payload.reason.trim()
+          ? payload.reason.trim()
+          : response.status === 413
+            ? 'The combined upload size exceeded the server limit.'
+            : response.status === 429
+              ? 'Too many checks were sent in a short time and the service quota is temporarily full.'
+              : response.status >= 500
+                ? 'The checking service experienced a temporary delay or incomplete reading.'
+                : 'One of the submitted fields or uploaded files did not match the accepted format.';
+      const howToFix =
+        typeof payload.howToFix === 'string' && payload.howToFix.trim()
+          ? payload.howToFix.trim()
+          : response.status === 413
+            ? 'Keep each file under 15 MB (max 5 files) or compress large scanned PDFs before uploading again.'
+            : response.status === 429
+              ? 'Wait about 30 seconds and click retry.'
+              : response.status >= 500
+                ? 'Click retry in a few seconds. If using a large/scanned PDF, try splitting it or uploading a clear JPG/PNG screenshot.'
+                : 'Check that files are unlocked PDF, JPG, PNG, or WebP under 15 MB each and try again.';
+      throw new ApiRequestError({
+        message: serverMsg,
+        reason,
+        howToFix,
+        status: response.status,
+      });
     }
 
     if (!isJson) {
-      throw new Error('The live service returned an unexpected format instead of data.');
+      throw new ApiRequestError({
+        message: 'The service returned an unexpected response.',
+        reason: 'The server may have been restarting or returned a non-JSON gateway page.',
+        howToFix: 'Wait 5 seconds and click retry. Your entered data and attached files are still here.',
+      });
     }
 
     return payload as T;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('The request took longer than expected. Please check your connection and send again.');
+      throw new ApiRequestError({
+        message: 'Checking your files took longer than expected.',
+        reason: 'Large PDFs, multi-page scans, or uploading several files at once took longer than the request limit.',
+        howToFix: 'Try uploading 1–2 files at a time, compress files below 8–10 MB, or retry after a moment.',
+      });
     }
     throw err;
   } finally {
@@ -376,19 +466,49 @@ export async function streamNocAsk(
   if (!response.ok) {
     const contentType = response.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
-      const payload = await response.json().catch(() => ({}));
+      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       const msg =
-        payload && typeof payload === 'object' && typeof (payload as { error?: unknown }).error === 'string'
-          ? (payload as { error: string }).error
-          : `Request failed with status ${response.status}.`;
-      throw new Error(msg);
+        typeof payload.error === 'string' && payload.error.trim()
+          ? payload.error.trim()
+          : `Could not answer your question right now (status ${response.status}).`;
+      const reason =
+        typeof payload.reason === 'string' && payload.reason.trim()
+          ? payload.reason.trim()
+          : response.status === 429
+            ? 'Too many requests were sent in a short time and the service quota is temporarily full.'
+            : response.status >= 500
+              ? 'The answer service experienced a temporary delay while handling your question.'
+              : 'One of the submitted fields did not match the expected format.';
+      const howToFix =
+        typeof payload.howToFix === 'string' && payload.howToFix.trim()
+          ? payload.howToFix.trim()
+          : response.status === 429
+            ? 'Wait about 30 seconds and click Retry.'
+            : response.status >= 500
+              ? 'Wait a few seconds and click Retry. Turning off Official Portal Search gives a faster reply.'
+              : 'Check your question text and try submitting again.';
+      throw new ApiRequestError({
+        message: msg,
+        reason,
+        howToFix,
+        status: response.status,
+      });
     }
-    throw new Error(`Request failed with status ${response.status}.`);
+    throw new ApiRequestError({
+      message: `Could not reach the answer service (status ${response.status}).`,
+      reason: 'The server returned an unexpected non-JSON response or was briefly restarting.',
+      howToFix: 'Wait a few seconds and click Retry.',
+      status: response.status,
+    });
   }
 
   const reader = response.body?.getReader();
   if (!reader) {
-    throw new Error('Streaming response is unavailable in this browser.');
+    throw new ApiRequestError({
+      message: 'Live streaming response is unavailable in this browser.',
+      reason: 'This browser session does not support readable streaming responses.',
+      howToFix: 'Refresh the page or try a modern browser like Chrome, Edge, or Safari.',
+    });
   }
 
   const decoder = new TextDecoder();
@@ -454,11 +574,20 @@ export async function streamNocAsk(
               : undefined,
           });
         } else if (event.type === 'error') {
-          throw new Error(
-            typeof event.error === 'string'
-              ? event.error
-              : 'Unable to complete your request right now.'
-          );
+          throw new ApiRequestError({
+            message:
+              typeof event.error === 'string' && event.error.trim()
+                ? event.error.trim()
+                : 'Unable to complete your request right now.',
+            reason:
+              typeof event.reason === 'string' && event.reason.trim()
+                ? event.reason.trim()
+                : 'The answer service was temporarily interrupted while responding to your doubt.',
+            howToFix:
+              typeof event.howToFix === 'string' && event.howToFix.trim()
+                ? event.howToFix.trim()
+                : 'Wait a few seconds and click Retry (or switch to Quick Mode for a faster answer).',
+          });
         }
       }
     }

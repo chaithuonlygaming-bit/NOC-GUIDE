@@ -34,7 +34,12 @@ import {
   SavedDrawingReviewEntry,
   ThemeConfig,
 } from '../types';
-import { getSurfaceClasses, safeFetchJson } from '../utils/storage';
+import {
+  FriendlyErrorInfo,
+  getSurfaceClasses,
+  safeFetchJson,
+  toFriendlyError,
+} from '../utils/storage';
 
 interface DrawingReaderViewProps {
   config: ThemeConfig;
@@ -177,6 +182,17 @@ function readBase64(file: File): Promise<string> {
   });
 }
 
+function resolveFileMime(file: File): string {
+  const mime = (file.type || '').trim().toLowerCase();
+  if (ALLOWED_TYPES.includes(mime)) return mime;
+  const lower = (file.name || '').trim().toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return mime;
+}
+
 function formatEntryTitle(entry: SavedDrawingReviewEntry): string {
   if (entry.fileNames && entry.fileNames.length > 1) {
     return `${entry.fileNames[0]} +${entry.fileNames.length - 1} more`;
@@ -197,9 +213,9 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   const [attachments, setAttachments] = useState<UploadedDrawingFile[]>([]);
   const [openPdfIds, setOpenPdfIds] = useState<string[]>([]);
   const [isDragging, setIsDragging] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<FriendlyErrorInfo | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FriendlyErrorInfo | null>(null);
 
   const [report, setReport] = useState<DrawingReviewReport | null>(null);
   const [reportState, setReportState] = useState<string>(selectedState);
@@ -238,42 +254,54 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
 
     const remaining = MAX_FILES - attachments.length;
     if (remaining <= 0) {
-      setFileError(`Maximum ${MAX_FILES} drawing files allowed per review. Remove a file to add another.`);
+      setFileError({
+        message: `Maximum ${MAX_FILES} drawing files already attached.`,
+        reason: `Each review checks up to ${MAX_FILES} drawing images or PDFs at a time.`,
+        howToFix: 'Remove one of the attached sheets to add another, or run a separate review.',
+      });
       return;
     }
 
-    const errors: string[] = [];
-    const accepted: File[] = [];
+    const rejectedReasons: string[] = [];
+    const accepted: Array<{ file: File; mimeType: string }> = [];
+    let hadUnsupported = false;
+    let hadOversize = false;
+    let hadLimit = false;
     for (const file of fileList) {
-      if (!ALLOWED_TYPES.includes(file.type)) {
-        errors.push(`"${file.name}": unsupported format (use JPG, PNG, WebP, or PDF).`);
+      const mimeType = resolveFileMime(file);
+      if (!ALLOWED_TYPES.includes(mimeType)) {
+        hadUnsupported = true;
+        rejectedReasons.push(`"${file.name}" (${mimeType || 'unknown format'})`);
         continue;
       }
       if (file.size > MAX_FILE_BYTES) {
-        errors.push(`"${file.name}": exceeds 15 MB limit (${formatBytes(file.size)}).`);
+        hadOversize = true;
+        rejectedReasons.push(`"${file.name}" (${formatBytes(file.size)})`);
         continue;
       }
       if (accepted.length >= remaining) {
-        errors.push(`Limit reached: up to ${MAX_FILES} drawing files can be checked at once.`);
+        hadLimit = true;
+        rejectedReasons.push(`"${file.name}" (over ${MAX_FILES}-file limit)`);
         break;
       }
-      accepted.push(file);
+      accepted.push({ file, mimeType });
     }
 
     const loaded: UploadedDrawingFile[] = [];
-    for (const file of accepted) {
+    let hadReadFailure = false;
+    for (const { file, mimeType } of accepted) {
       try {
         const previewUrl = URL.createObjectURL(file);
         previewUrlsRef.current.add(previewUrl);
         const [dataBase64, dimensions, pageCount] = await Promise.all([
           readBase64(file),
-          file.type.startsWith('image/') ? readImageDimensions(previewUrl) : Promise.resolve(undefined),
-          file.type === 'application/pdf' ? estimatePdfPages(file) : Promise.resolve(null),
+          mimeType.startsWith('image/') ? readImageDimensions(previewUrl) : Promise.resolve(undefined),
+          mimeType === 'application/pdf' ? estimatePdfPages(file) : Promise.resolve(null),
         ]);
         loaded.push({
           id: `drw-file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           fileName: file.name,
-          mimeType: file.type,
+          mimeType,
           sizeBytes: file.size,
           lastModified: file.lastModified || 0,
           dataBase64,
@@ -281,16 +309,29 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
           dimensions,
           pageCount,
         });
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : `Could not read "${file.name}".`);
+      } catch {
+        hadReadFailure = true;
+        rejectedReasons.push(`"${file.name}" (could not be read)`);
       }
     }
 
     if (loaded.length > 0) {
       setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_FILES));
     }
-    if (errors.length > 0) {
-      setFileError(errors.join(' '));
+    if (rejectedReasons.length > 0) {
+      const fixParts: string[] = [];
+      if (hadUnsupported) fixParts.push('Export unsupported files as PDF, JPG, PNG, or WebP.');
+      if (hadOversize) fixParts.push('Compress drawings above 15 MB (150–200 DPI) or split large multi-sheet PDFs.');
+      if (hadLimit) fixParts.push(`Remove extra sheets to stay within ${MAX_FILES} files per review.`);
+      if (hadReadFailure) fixParts.push('Make sure the file is not password-protected or corrupted, then upload it again.');
+      setFileError({
+        message:
+          loaded.length > 0
+            ? `${loaded.length} drawing${loaded.length > 1 ? 's' : ''} added — ${rejectedReasons.length} could not be added.`
+            : `Could not attach ${rejectedReasons.join(', ')}.`,
+        reason: `Affected file(s): ${rejectedReasons.join(', ')}.`,
+        howToFix: fixParts.join(' '),
+      });
     }
   };
 
@@ -332,10 +373,13 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
     setFileError(null);
   };
 
-  const handleAnalyze = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeAnalyze = async () => {
     if (attachments.length === 0) {
-      setError('Please upload at least one drawing image (JPG, PNG, WebP) or PDF file first.');
+      setError({
+        message: 'Upload a drawing image or PDF before running the audit.',
+        reason: 'No drawing sheets are attached yet.',
+        howToFix: 'Drag and drop or browse for up to 5 JPG, PNG, WebP images or PDF drawings (up to 15 MB each).',
+      });
       return;
     }
 
@@ -356,7 +400,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
           mimeType,
           dataBase64,
         })),
-      });
+      }, 95000);
 
       const raw = payload.report ?? {};
       const nextReport: DrawingReviewReport = {
@@ -416,10 +460,15 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
         setActiveSavedId(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to analyze these drawings right now.');
+      setError(toFriendlyError(err, 'drawing'));
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleAnalyze = (e: React.FormEvent) => {
+    e.preventDefault();
+    void executeAnalyze();
   };
 
   const toggleErrorFixed = (idx: number) => {
@@ -986,7 +1035,30 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
             </div>
           )}
         </div>
-        {fileError && <p className="text-xs text-rose-500">{fileError}</p>}
+        {fileError && (
+          <div className="p-4 app-radius-sm border border-amber-500/35 bg-amber-500/10 space-y-1.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-500">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{fileError.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFileError(null)}
+                aria-label="Dismiss notice"
+                className={`${surface.textMuted} hover:text-amber-500`}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className={`text-xs ${surface.textSecondary}`}>
+              <span className="font-semibold">Why it happened:</span> {fileError.reason}
+            </p>
+            <p className={`text-xs ${surface.textPrimary}`}>
+              <span className="font-semibold accent-text">How to rectify:</span> {fileError.howToFix}
+            </p>
+          </div>
+        )}
 
         {/* Optional Drawing Notes */}
         <label className="block space-y-1.5">
@@ -1030,7 +1102,40 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
           </button>
         </div>
 
-        {error && <p className="text-xs text-rose-500">{error}</p>}
+        {error && (
+          <div className="p-4 app-radius-sm border border-amber-500/35 bg-amber-500/10 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-500">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{error.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                aria-label="Dismiss guidance"
+                className={`${surface.textMuted} hover:text-amber-500`}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className={`text-xs ${surface.textSecondary}`}>
+              <span className="font-semibold">Why it happened:</span> {error.reason}
+            </p>
+            <p className={`text-xs ${surface.textPrimary}`}>
+              <span className="font-semibold accent-text">How to rectify:</span> {error.howToFix}
+            </p>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => void executeAnalyze()}
+                disabled={loading}
+                className={`px-3 py-1.5 text-xs font-medium app-radius-sm border ${surface.border} ${surface.panel} ${surface.textPrimary} hover:opacity-90`}
+              >
+                Retry Audit
+              </button>
+            </div>
+          </div>
+        )}
       </form>
 
       {/* Results View */}

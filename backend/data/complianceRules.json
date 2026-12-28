@@ -22,8 +22,8 @@
     "liveSearchAttemptTimeoutMs": 10000,
     "searchTimeoutMs": 12000,
     "updatesTimeoutMs": 18000,
-    "checkerTimeoutMs": 35000,
-    "drawingTimeoutMs": 45000
+    "checkerTimeoutMs": 45000,
+    "drawingTimeoutMs": 60000
   },
   "models": {
     "quickSearch": "gemini-3.5-flash-lite",

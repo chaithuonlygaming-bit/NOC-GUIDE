@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Calendar,
   Droplets,
@@ -18,7 +19,12 @@ import {
   OfficialPortalRef,
   ThemeConfig,
 } from '../types';
-import { getSurfaceClasses, safeFetchJson } from '../utils/storage';
+import {
+  FriendlyErrorInfo,
+  getSurfaceClasses,
+  safeFetchJson,
+  toFriendlyError,
+} from '../utils/storage';
 
 interface NocAgentViewProps {
   config: ThemeConfig;
@@ -128,7 +134,7 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
 }) => {
   const [updates, setUpdates] = useState<NocUpdatesState | null>(null);
   const [updatesLoading, setUpdatesLoading] = useState(false);
-  const [updatesError, setUpdatesError] = useState<string | null>(null);
+  const [updatesError, setUpdatesError] = useState<FriendlyErrorInfo | null>(null);
 
   const updatesRequestIdRef = useRef(0);
   const surface = getSurfaceClasses(config);
@@ -209,9 +215,7 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
         );
       } catch (err) {
         if (requestId !== updatesRequestIdRef.current) return;
-        setUpdatesError(
-          err instanceof Error ? err.message : 'Failed to load daily standards updates.'
-        );
+        setUpdatesError(toFriendlyError(err, 'checker'));
       } finally {
         if (requestId === updatesRequestIdRef.current) {
           setUpdatesLoading(false);
@@ -391,16 +395,33 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
         )}
 
         {!updatesLoading && updatesError && (
-          <div className="space-y-3 py-4">
-            <p className="text-sm text-rose-500">{updatesError}</p>
-            <button
-              type="button"
-              onClick={() => void fetchDailyUpdates(true)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium app-radius-sm ${surface.panelMuted} ${surface.textPrimary}`}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Try again</span>
-            </button>
+          <div className="p-4 app-radius-sm bg-amber-500/10 border border-amber-500/35 space-y-3 text-xs">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+              <div className="space-y-1.5">
+                <p className={`text-sm font-semibold ${surface.textPrimary}`}>
+                  {updatesError.message}
+                </p>
+                <p className={surface.textSecondary}>
+                  <span className={`font-semibold ${surface.textPrimary}`}>Why it happened:</span>{' '}
+                  {updatesError.reason}
+                </p>
+                <p className={surface.textSecondary}>
+                  <span className={`font-semibold ${surface.textPrimary}`}>How to rectify:</span>{' '}
+                  {updatesError.howToFix}
+                </p>
+              </div>
+            </div>
+            <div className="pl-6">
+              <button
+                type="button"
+                onClick={() => void fetchDailyUpdates(true)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium app-radius-sm ${surface.panelMuted} ${surface.textPrimary}`}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Try again</span>
+              </button>
+            </div>
           </div>
         )}
 

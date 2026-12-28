@@ -675,12 +675,29 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
   };
 }
 
-function formatGeminiError(err: unknown): { status: number; message: string } {
+function inferMimeType(rawMime: string, fileName: string): string {
+  const mime = rawMime.trim().toLowerCase();
+  if (ALLOWED_MIME_TYPES.has(mime)) return mime;
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return mime;
+}
+
+function formatGeminiError(err: unknown): {
+  status: number;
+  message: string;
+  reason: string;
+  howToFix: string;
+} {
   if (err instanceof Error && err.message === 'MISSING_API_KEY') {
     return {
       status: 500,
-      message:
-        'The AI service key is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.',
+      message: 'The AI service key is not configured yet.',
+      reason: 'GEMINI_API_KEY is missing from the server configuration.',
+      howToFix: 'Check GEMINI_API_KEY in Settings > Secrets, then retry.',
     };
   }
 
@@ -696,8 +713,9 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   ) {
     return {
       status: 403,
-      message:
-        'The AI service key was rejected or is missing permissions. Please verify your key in Settings > Secrets.',
+      message: 'The AI service key was rejected or is missing permissions.',
+      reason: 'The configured API key is invalid, expired, or restricted from calling this model.',
+      howToFix: 'Verify your GEMINI_API_KEY and billing/model access in Settings > Secrets, then retry.',
     };
   }
 
@@ -709,21 +727,51 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   ) {
     return {
       status: 429,
-      message:
-        'The AI service quota is temporarily full. Please wait about 30 seconds before sending another question (or upgrade your API key quota in Settings > Secrets).',
+      message: 'The checking service is temporarily busy (rate limit reached).',
+      reason: 'Too many requests or large document scans were sent in a short window, filling the current quota.',
+      howToFix: 'Wait about 30 seconds and click Retry. Uploading fewer pages/files at once also helps avoid rate limits.',
+    };
+  }
+
+  if (
+    status === 400 ||
+    lower.includes('invalid_argument') ||
+    lower.includes('unable to process') ||
+    lower.includes('corrupt') ||
+    lower.includes('password') ||
+    lower.includes('unsupported')
+  ) {
+    return {
+      status: 400,
+      message: 'The uploaded PDF or image could not be read cleanly.',
+      reason: 'The file may be password-protected, corrupted, saved in an unsupported encoding, or have unreadable content.',
+      howToFix: 'Open the file on your device to verify it loads, remove any PDF password, re-export it as a standard PDF or JPG/PNG photo, and upload it again.',
     };
   }
 
   if (status === 404 || lower.includes('not_found')) {
     return {
       status: 502,
-      message: 'The AI model endpoint could not be reached right now.',
+      message: 'The checking model endpoint could not be reached right now.',
+      reason: 'The configured model name or endpoint is temporarily unavailable.',
+      howToFix: 'Wait a moment and click Retry. If it continues, check your app settings and model configuration.',
+    };
+  }
+
+  if (status === 503 || lower.includes('overloaded') || lower.includes('unavailable')) {
+    return {
+      status: 503,
+      message: 'The checking service is temporarily overloaded.',
+      reason: 'High traffic on the AI backend caused a brief interruption while processing your files.',
+      howToFix: 'Wait 10–15 seconds and click Retry. Your attached files and entered data remain safe.',
     };
   }
 
   return {
     status: status >= 400 && status < 600 ? status : 502,
-    message: rawMessage || 'Unable to process your request right now.',
+    message: rawMessage || 'Unable to complete the check right now.',
+    reason: 'An unexpected interruption happened while reading your submitted data or files.',
+    howToFix: 'Click Retry in a few seconds. If using a large/scanned PDF, try compressing it under 10 MB or uploading clear JPG/PNG pages.',
   };
 }
 
@@ -1276,12 +1324,18 @@ async function createServer() {
           writeSseEvent(res, {
             type: 'error',
             error: parsed.useWebSearch
-              ? 'Live web search took too long to respond. Turn off Official Portal Search for a fast 2–3 second answer.'
-              : 'The search took too long to respond. Please try submitting your question again.',
+              ? 'Official portal web search took too long to respond.'
+              : 'Your question took too long to answer this time.',
+            reason: parsed.useWebSearch
+              ? 'Live web search across Fire, Environment, and PCB portals responded slowly.'
+              : 'The answer service experienced a temporary delay while preparing your response.',
+            howToFix: parsed.useWebSearch
+              ? 'Turn off Official Portal Search for a fast 2–3 second answer, then click Retry.'
+              : 'Wait a moment and click Retry to submit your doubt again.',
           });
         } else {
-          const { message } = formatGeminiError(err);
-          writeSseEvent(res, { type: 'error', error: message });
+          const { message, reason, howToFix } = formatGeminiError(err);
+          writeSseEvent(res, { type: 'error', error: message, reason, howToFix });
         }
       }
       if (!res.writableEnded) res.end();
@@ -1294,7 +1348,11 @@ async function createServer() {
     try {
       const parsed = parseAskBody(rawInput);
       if (!parsed.question) {
-        res.status(400).json({ error: 'Please enter a question about Fire, Environment, or PCB NOC.' });
+        res.status(400).json({
+          error: 'Please enter a question about Fire, Environment, or PCB NOC.',
+          reason: 'The question box was empty when the request was sent.',
+          howToFix: 'Type your Fire, Environment, Pollution (PCB), or construction doubt and click Get Answer.',
+        });
         return;
       }
       if (parsed.question.length > MAX_QUESTION_LENGTH) {
@@ -1393,12 +1451,14 @@ async function createServer() {
       if (!res.headersSent) {
         if (err instanceof Error && err.message === 'SEARCH_TIMEOUT') {
           res.status(504).json({
-            error: 'The search took too long to respond. Please try again in Quick Mode for a fast answer.',
+            error: 'The search took too long to respond.',
+            reason: 'The answer service or live web search took longer than the allowed time.',
+            howToFix: 'Switch to Quick Mode for a faster answer and click Retry.',
           });
           return;
         }
-        const { status, message } = formatGeminiError(err);
-        res.status(status).json({ error: message });
+        const { status, message, reason, howToFix } = formatGeminiError(err);
+        res.status(status).json({ error: message, reason, howToFix });
       }
     }
   };
@@ -1594,12 +1654,14 @@ async function createServer() {
       if (!res.headersSent) {
         if (err instanceof Error && err.message === 'UPDATES_TIMEOUT') {
           res.status(504).json({
-            error: 'Daily standards briefing took too long to respond. Please try refreshing again shortly.',
+            error: 'Daily standards briefing took too long to load.',
+            reason: 'Fetching fresh Fire, Environment, and PCB updates exceeded the response time limit.',
+            howToFix: 'Wait a few seconds and click Try again to reload today’s department updates.',
           });
           return;
         }
-        const { status, message } = formatGeminiError(err);
-        res.status(status).json({ error: message });
+        const { status, message, reason, howToFix } = formatGeminiError(err);
+        res.status(status).json({ error: message, reason, howToFix });
       }
     }
   };
@@ -1650,6 +1712,8 @@ async function createServer() {
       if (rawList.length > MAX_ATTACHMENTS) {
         res.status(400).json({
           error: `Please upload up to ${MAX_ATTACHMENTS} files at a time.`,
+          reason: `You selected ${rawList.length} files, which exceeds the 5-file per-check limit.`,
+          howToFix: 'Remove the extra files so 5 or fewer remain, then click Check again. You can run a separate check for the remaining files.',
         });
         return;
       }
@@ -1657,20 +1721,24 @@ async function createServer() {
       const validatedAttachments: Array<{ mimeType: string; dataBase64: string; fileName: string }> = [];
       for (const att of rawList) {
         if (!att.dataBase64) continue;
-        const mimeType = typeof att.mimeType === 'string' ? att.mimeType : '';
         const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
         const fileName =
           typeof att.fileName === 'string' ? att.fileName.slice(0, 140) : `file-${validatedAttachments.length + 1}`;
+        const mimeType = inferMimeType(typeof att.mimeType === 'string' ? att.mimeType : '', fileName);
 
         if (!ALLOWED_MIME_TYPES.has(mimeType)) {
           res.status(400).json({
-            error: `Unsupported file type for "${fileName}". Upload JPG, PNG, WebP images, or PDF documents.`,
+            error: `Unsupported file type for "${fileName}".`,
+            reason: `Only JPG, PNG, WebP images and PDF documents are supported for reading (received "${mimeType || 'unknown'}").`,
+            howToFix: `Convert "${fileName}" to a PDF, JPG, PNG, or WebP file and upload it again.`,
           });
           return;
         }
         if (dataBase64.length > MAX_BASE64_LENGTH) {
           res.status(400).json({
-            error: `"${fileName}" is too large. Please keep each file under 15 MB.`,
+            error: `"${fileName}" exceeds the 15 MB file limit.`,
+            reason: 'Very large files exceed the maximum allowed size for reliable multimodal scanning.',
+            howToFix: `Compress "${fileName}" below 15 MB, lower scan DPI (150–200 DPI is clear enough), or split large PDFs into smaller parts before uploading again.`,
           });
           return;
         }
@@ -1679,15 +1747,18 @@ async function createServer() {
 
       if (!submittedData && validatedAttachments.length === 0) {
         res.status(400).json({
-          error:
-            'Please enter your project/client data or attach Fire, Environment, or PCB files (PDF or images) to check.',
+          error: 'No project data or files were provided to check.',
+          reason: 'Both the text details box and file attachments are empty.',
+          howToFix: 'Paste your project/building measurements OR attach at least one PDF/image (up to 15 MB each), then run the check.',
         });
         return;
       }
 
       if (submittedData.length > MAX_DATA_LENGTH) {
         res.status(400).json({
-          error: `Submitted data is too long. Please keep it under ${MAX_DATA_LENGTH} characters.`,
+          error: `Submitted text exceeds ${MAX_DATA_LENGTH.toLocaleString()} characters.`,
+          reason: 'The pasted text is longer than the single-check text limit.',
+          howToFix: 'Shorten repetitive text or upload the full report as a PDF attachment (up to 15 MB each) and click Check again.',
         });
         return;
       }
@@ -1743,27 +1814,41 @@ async function createServer() {
             ]
           : textPrompt;
 
-      const interaction = await withTimeout(
-        callWithRetry(() =>
-          ai.interactions.create({
-            model: RULES_DATA.models.dataChecker,
-            input: inputContent,
-            system_instruction: STRICT_DOMAIN_INSTRUCTION,
-            generation_config: { thinking_level: 'minimal' },
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: CHECKER_RESPONSE_SCHEMA,
-            },
-            store: false,
-          })
-        ),
-        CHECKER_TIMEOUT_MS,
-        'CHECKER_TIMEOUT'
-      );
-
-      const rawText = extractAllModelText(interaction);
-      const parsed = extractJsonObject(rawText);
+      let parsed: Record<string, unknown> | null = null;
+      let lastParseErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const interaction = await withTimeout(
+            callWithRetry(() =>
+              ai.interactions.create({
+                model: RULES_DATA.models.dataChecker,
+                input: inputContent,
+                system_instruction: STRICT_DOMAIN_INSTRUCTION,
+                generation_config: { thinking_level: 'minimal' },
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: CHECKER_RESPONSE_SCHEMA,
+                },
+                store: false,
+              })
+            ),
+            CHECKER_TIMEOUT_MS,
+            'CHECKER_TIMEOUT'
+          );
+          const rawText = extractAllModelText(interaction);
+          parsed = extractJsonObject(rawText);
+          break;
+        } catch (attemptErr) {
+          lastParseErr = attemptErr;
+          const isRetryable =
+            attemptErr instanceof SyntaxError ||
+            (attemptErr instanceof Error &&
+              (attemptErr.message === 'EMPTY_JSON_RESPONSE' || attemptErr.message === 'CHECKER_TIMEOUT'));
+          if (!isRetryable || attempt === 1) throw attemptErr;
+        }
+      }
+      if (!parsed) throw lastParseErr || new Error('EMPTY_JSON_RESPONSE');
       const report = normalizeComplianceReport(parsed);
 
       if (!res.headersSent) {
@@ -1773,7 +1858,9 @@ async function createServer() {
       if (!res.headersSent) {
         if (err instanceof Error && err.message === 'CHECKER_TIMEOUT') {
           res.status(504).json({
-            error: 'The compliance check took too long to respond. Please submit again.',
+            error: 'Reading your data/files took too long.',
+            reason: 'Very large PDFs, multi-page scans, or multiple files uploaded together took longer than the processing window.',
+            howToFix: 'Try uploading 1–2 files at a time, compress PDFs below 8–10 MB, or paste the key numbers in the text box and click Retry.',
           });
           return;
         }
@@ -1782,12 +1869,14 @@ async function createServer() {
           (err instanceof Error && err.message === 'EMPTY_JSON_RESPONSE')
         ) {
           res.status(502).json({
-            error: 'The compliance report response was incomplete. Please submit the check again.',
+            error: 'The extracted report came back incomplete.',
+            reason: 'The document layout was very dense or blurry, causing an incomplete structured reading even after an automatic retry.',
+            howToFix: 'Click Retry once more. If uploading a scanned PDF/photo, upload clearer higher-contrast JPG/PNG pages or split a multi-page PDF into smaller files.',
           });
           return;
         }
-        const { status, message } = formatGeminiError(err);
-        res.status(status).json({ error: message });
+        const { status, message, reason, howToFix } = formatGeminiError(err);
+        res.status(status).json({ error: message, reason, howToFix });
       }
     }
   });
@@ -2008,26 +2097,32 @@ async function createServer() {
       if (rawList.length > MAX_DRAWING_FILES) {
         res.status(400).json({
           error: `Please upload up to ${MAX_DRAWING_FILES} drawings/PDFs at a time.`,
+          reason: `You selected ${rawList.length} files, which exceeds the 5-drawing limit per audit.`,
+          howToFix: 'Remove the extra files so 5 or fewer remain, then click Check Drawings again.',
         });
         return;
       }
 
       for (const att of rawList) {
         if (!att.dataBase64) continue;
-        const mimeType = typeof att.mimeType === 'string' ? att.mimeType : '';
         const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
         const fileName =
           typeof att.fileName === 'string' ? att.fileName.slice(0, 140) : `drawing-${validatedFiles.length + 1}`;
+        const mimeType = inferMimeType(typeof att.mimeType === 'string' ? att.mimeType : '', fileName);
 
         if (!ALLOWED_MIME_TYPES.has(mimeType)) {
           res.status(400).json({
-            error: `Unsupported format for "${fileName}". Upload JPG, PNG, WebP images, or PDF drawings.`,
+            error: `Unsupported format for "${fileName}".`,
+            reason: `Drawing Reader supports JPG, PNG, WebP images and PDF sheets (received "${mimeType || 'unknown'}").`,
+            howToFix: `Export "${fileName}" as a PDF, JPG, PNG, or WebP file and upload it again.`,
           });
           return;
         }
         if (dataBase64.length > MAX_BASE64_LENGTH) {
           res.status(400).json({
-            error: `"${fileName}" is too large. Please keep each file under 15 MB.`,
+            error: `"${fileName}" exceeds the 15 MB file limit.`,
+            reason: 'Very large drawing files exceed the maximum per-file upload size.',
+            howToFix: `Compress "${fileName}" below 15 MB, reduce PDF resolution (150–200 DPI), or export separate sheets as JPG/PNG images.`,
           });
           return;
         }
@@ -2036,7 +2131,9 @@ async function createServer() {
 
       if (validatedFiles.length === 0) {
         res.status(400).json({
-          error: 'Please upload at least one drawing image (JPG, PNG, WebP) or PDF file (up to 15 MB each).',
+          error: 'No drawing file was provided.',
+          reason: 'Drawing Reader needs at least one image or PDF sheet to inspect.',
+          howToFix: 'Upload at least one JPG, PNG, WebP image or PDF drawing (up to 15 MB each) and try again.',
         });
         return;
       }
@@ -2075,37 +2172,52 @@ async function createServer() {
         .filter(Boolean)
         .join('\n');
 
-      const interaction = await withTimeout(
-        callWithRetry(() =>
-          ai.interactions.create({
-            model: RULES_DATA.models.dataChecker,
-            input: [
-              ...validatedFiles.flatMap((file, idx) => [
-                { type: 'text' as const, text: `--- Uploaded Sheet ${idx + 1}: ${file.fileName} ---` },
-                {
-                  type: file.mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
-                  mime_type: file.mimeType,
-                  data: file.dataBase64,
+      let parsed: Record<string, unknown> | null = null;
+      let lastDrawErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const interaction = await withTimeout(
+            callWithRetry(() =>
+              ai.interactions.create({
+                model: RULES_DATA.models.dataChecker,
+                input: [
+                  ...validatedFiles.flatMap((file, idx) => [
+                    { type: 'text' as const, text: `--- Uploaded Sheet ${idx + 1}: ${file.fileName} ---` },
+                    {
+                      type: file.mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
+                      mime_type: file.mimeType,
+                      data: file.dataBase64,
+                    },
+                  ]),
+                  { type: 'text' as const, text: prompt },
+                ],
+                system_instruction: STRICT_DOMAIN_INSTRUCTION,
+                generation_config: { thinking_level: 'minimal' },
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: DRAWING_REVIEW_RESPONSE_SCHEMA,
                 },
-              ]),
-              { type: 'text' as const, text: prompt },
-            ],
-            system_instruction: STRICT_DOMAIN_INSTRUCTION,
-            generation_config: { thinking_level: 'minimal' },
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: DRAWING_REVIEW_RESPONSE_SCHEMA,
-            },
-            store: false,
-          })
-        ),
-        DRAWING_TIMEOUT_MS,
-        'DRAWING_TIMEOUT'
-      );
+                store: false,
+              })
+            ),
+            DRAWING_TIMEOUT_MS,
+            'DRAWING_TIMEOUT'
+          );
 
-      const rawText = extractAllModelText(interaction);
-      const parsed = extractJsonObject(rawText);
+          const rawText = extractAllModelText(interaction);
+          parsed = extractJsonObject(rawText);
+          break;
+        } catch (attemptErr) {
+          lastDrawErr = attemptErr;
+          const isRetryable =
+            attemptErr instanceof SyntaxError ||
+            (attemptErr instanceof Error &&
+              (attemptErr.message === 'EMPTY_JSON_RESPONSE' || attemptErr.message === 'DRAWING_TIMEOUT'));
+          if (!isRetryable || attempt === 1) throw attemptErr;
+        }
+      }
+      if (!parsed) throw lastDrawErr || new Error('EMPTY_JSON_RESPONSE');
       const report = normalizeDrawingReview(parsed, jurisdiction);
 
       if (!res.headersSent) {
@@ -2115,7 +2227,9 @@ async function createServer() {
       if (!res.headersSent) {
         if (err instanceof Error && err.message === 'DRAWING_TIMEOUT') {
           res.status(504).json({
-            error: 'Drawing analysis took too long. Try a clearer or smaller image/PDF and retry.',
+            error: 'Reading the uploaded drawings took too long.',
+            reason: 'High-resolution blueprints, large PDFs, or multiple sheets together exceeded the processing window.',
+            howToFix: 'Upload 1–2 sheets at a time, compress PDFs below 8–10 MB, or export clearer cropped JPG/PNG sheets and click Retry.',
           });
           return;
         }
@@ -2124,19 +2238,25 @@ async function createServer() {
           (err instanceof Error && err.message === 'EMPTY_JSON_RESPONSE')
         ) {
           res.status(502).json({
-            error: 'The drawing review response was incomplete. Please try analyzing again.',
+            error: 'The drawing audit came back incomplete.',
+            reason: 'The drawing sheet text or lines were too dense/blurry to complete a full structured response even after an automatic retry.',
+            howToFix: 'Click Retry once more, or upload a higher-contrast image/PDF of each sheet separately.',
           });
           return;
         }
-        const { status, message } = formatGeminiError(err);
-        res.status(status).json({ error: message });
+        const { status, message, reason, howToFix } = formatGeminiError(err);
+        res.status(status).json({ error: message, reason, howToFix });
       }
     }
   });
 
   // Return clean JSON 404 for unknown API routes (never return HTML to fetch().json())
   app.use('/api', (_req: Request, res: Response) => {
-    res.status(404).json({ error: 'Requested service endpoint was not found.' });
+    res.status(404).json({
+      error: 'Requested service endpoint was not found.',
+      reason: 'The API route requested by the browser is unavailable.',
+      howToFix: 'Refresh the page and try submitting your check again.',
+    });
   });
 
   // JSON body parse / payload error middleware
@@ -2147,11 +2267,19 @@ async function createServer() {
     }
     const anyErr = err as { type?: string; status?: number };
     if (anyErr.type === 'entity.too.large') {
-      res.status(413).json({ error: 'Submitted payload is too large. Keep each file under 15 MB (max 5 files).' });
+      res.status(413).json({
+        error: 'Combined uploaded files are too large to send together.',
+        reason: 'When encoded for upload, the total size exceeded the server request limit.',
+        howToFix: 'Keep each file under 15 MB (max 5 files) and try uploading 1–2 larger PDFs at a time or compressing them.',
+      });
       return;
     }
     if (anyErr.type === 'entity.parse.failed' || anyErr.status === 400) {
-      res.status(400).json({ error: 'Invalid request format sent to server.' });
+      res.status(400).json({
+        error: 'The upload data format could not be read.',
+        reason: 'The browser request was interrupted or malformed while encoding the file.',
+        howToFix: 'Refresh the page, re-attach your PDF or photo, and click Check again.',
+      });
       return;
     }
     next(err);

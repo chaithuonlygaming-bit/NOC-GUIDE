@@ -7,6 +7,9 @@ import {
   Copy,
   Download,
   Droplets,
+  Eye,
+  EyeOff,
+  FileImage,
   FileText,
   Flame,
   HelpCircle,
@@ -18,6 +21,7 @@ import {
   ShieldCheck,
   Trash2,
   Trees,
+  Upload,
   X,
   XCircle,
 } from 'lucide-react';
@@ -100,13 +104,96 @@ interface CheckerAttachment {
   fileName: string;
   mimeType: string;
   sizeBytes: number;
+  lastModified: number;
   dataBase64: string;
+  previewUrl: string;
+  dimensions?: string;
+  pageCount?: number | null;
 }
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatFileDate(timestamp: number): string {
+  if (!timestamp) return 'Not available';
+  try {
+    return new Date(timestamp).toLocaleString([], {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return 'Not available';
+  }
+}
+
+function formatMimeLabel(mimeType: string): string {
+  switch (mimeType) {
+    case 'application/pdf':
+      return 'PDF Document';
+    case 'image/jpeg':
+      return 'JPEG Image';
+    case 'image/png':
+      return 'PNG Image';
+    case 'image/webp':
+      return 'WebP Image';
+    default:
+      return mimeType || 'File';
+  }
+}
+
+function estimatePdfPages(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const buffer = reader.result;
+        if (!(buffer instanceof ArrayBuffer)) {
+          resolve(null);
+          return;
+        }
+        const text = new TextDecoder('latin1').decode(new Uint8Array(buffer));
+        const matches = text.match(/\/Type\s*\/Page\b(?!s)/g);
+        resolve(matches && matches.length > 0 ? matches.length : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function readImageDimensions(previewUrl: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve(`${img.naturalWidth} × ${img.naturalHeight} px`);
+      } else {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = previewUrl;
+  });
+}
+
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      resolve(result.includes(',') ? result.split(',')[1] : result);
+    };
+    reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
 }
 
 export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
@@ -127,22 +214,40 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const [projectType, setProjectType] = useState('');
   const [submittedData, setSubmittedData] = useState('');
   const [attachments, setAttachments] = useState<CheckerAttachment[]>([]);
+  const [openPdfIds, setOpenPdfIds] = useState<string[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
   const [report, setReport] = useState<ComplianceReport | null>(null);
+  const [reportFileNames, setReportFileNames] = useState<string[]>([]);
   const [reportPortals, setReportPortals] = useState<OfficialPortalRef[]>([]);
   const [appliedFixes, setAppliedFixes] = useState<number[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
   const surface = getSurfaceClasses(config);
 
   useEffect(() => {
     setDomain(initialDomain);
   }, [initialDomain]);
+
+  useEffect(() => {
+    const urls = previewUrlsRef.current;
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+    };
+  }, []);
+
+  const togglePdfPreview = (id: string) => {
+    setOpenPdfIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
 
   const loadSample = (key: 'fire' | 'environment' | 'pcb') => {
     const sample = SAMPLE_DATA[key];
@@ -159,6 +264,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const handleOpenSavedReport = (entry: SavedReportEntry) => {
     setActiveReportId(entry.id);
     setReport(entry.report);
+    setReportFileNames(Array.isArray(entry.fileNames) ? entry.fileNames : []);
     setProjectName(entry.projectName);
     setProjectType(entry.projectType);
     setDomain(entry.domain);
@@ -178,20 +284,19 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const picked = Array.from(e.target.files ?? []);
+  const processFiles = async (picked: File[]) => {
     if (picked.length === 0) return;
     setFileError(null);
+    setError(null);
 
     const remaining = MAX_FILES - attachments.length;
     if (remaining <= 0) {
       setFileError(`Maximum ${MAX_FILES} files allowed per check. Remove a file to add another.`);
-      e.target.value = '';
       return;
     }
 
     const errors: string[] = [];
-    const toRead: File[] = [];
+    const accepted: File[] = [];
     for (const file of picked) {
       if (!ALLOWED_TYPES.includes(file.type)) {
         errors.push(`"${file.name}": unsupported format (use JPG, PNG, WebP, or PDF).`);
@@ -201,48 +306,84 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         errors.push(`"${file.name}": exceeds 15 MB limit (${formatBytes(file.size)}).`);
         continue;
       }
-      if (toRead.length >= remaining) {
+      if (accepted.length >= remaining) {
         errors.push(`Limit reached: only up to ${MAX_FILES} files can be attached at once.`);
         break;
       }
-      toRead.push(file);
+      accepted.push(file);
     }
 
+    const loaded: CheckerAttachment[] = [];
+    for (const file of accepted) {
+      try {
+        const previewUrl = URL.createObjectURL(file);
+        previewUrlsRef.current.add(previewUrl);
+        const [dataBase64, dimensions, pageCount] = await Promise.all([
+          readBase64(file),
+          file.type.startsWith('image/')
+            ? readImageDimensions(previewUrl)
+            : Promise.resolve(undefined),
+          file.type === 'application/pdf' ? estimatePdfPages(file) : Promise.resolve(null),
+        ]);
+        loaded.push({
+          id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          lastModified: file.lastModified || 0,
+          dataBase64,
+          previewUrl,
+          dimensions,
+          pageCount,
+        });
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : `Could not read "${file.name}".`);
+      }
+    }
+
+    if (loaded.length > 0) {
+      setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_FILES));
+    }
     if (errors.length > 0) {
       setFileError(errors.join(' '));
     }
+  };
 
-    toRead.forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        const base64 = result.includes(',') ? result.split(',')[1] : result;
-        setAttachments((prev) => {
-          if (prev.length >= MAX_FILES) return prev;
-          return [
-            ...prev,
-            {
-              id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-              fileName: file.name,
-              mimeType: file.type,
-              sizeBytes: file.size,
-              dataBase64: base64,
-            },
-          ];
-        });
-      };
-      reader.onerror = () =>
-        setFileError((prev) =>
-          prev ? `${prev} Could not read "${file.name}".` : `Could not read "${file.name}".`
-        );
-      reader.readAsDataURL(file);
-    });
-
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files ?? []);
+    if (picked.length > 0) void processFiles(picked);
     e.target.value = '';
   };
 
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const dropped = Array.from(e.dataTransfer.files ?? []);
+    if (dropped.length > 0) void processFiles(dropped);
+  };
+
   const removeAttachment = (id: string) => {
-    setAttachments((prev) => prev.filter((item) => item.id !== id));
+    setAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        previewUrlsRef.current.delete(target.previewUrl);
+      }
+      return prev.filter((item) => item.id !== id);
+    });
+    setOpenPdfIds((prev) => prev.filter((item) => item !== id && item !== `report-${id}`));
+    setFileError(null);
+  };
+
+  const clearAllAttachments = () => {
+    attachments.forEach((item) => {
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+        previewUrlsRef.current.delete(item.previewUrl);
+      }
+    });
+    setAttachments([]);
+    setOpenPdfIds([]);
     setFileError(null);
   };
 
@@ -292,6 +433,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         departmentVerdicts: Array.isArray(raw.departmentVerdicts)
           ? raw.departmentVerdicts
           : undefined,
+        extractedDetails: Array.isArray(raw.extractedDetails) ? raw.extractedDetails : [],
         summary: typeof raw.summary === 'string' ? raw.summary : 'Compliance review completed.',
         checks: Array.isArray(raw.checks) ? raw.checks : [],
         flawsAndChanges: Array.isArray(raw.flawsAndChanges) ? raw.flawsAndChanges : [],
@@ -302,7 +444,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             ? raw.disclaimer
             : 'Always verify final thresholds and approval requirements with your official authority portal.',
       };
+      const uploadedNames = attachments.map((item) => item.fileName);
       setReport(nextReport);
+      setReportFileNames(uploadedNames);
       setReportPortals(Array.isArray(payload.officialPortals) ? payload.officialPortals : []);
       setAppliedFixes([]);
 
@@ -313,6 +457,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           projectType: projectType.trim(),
           jurisdiction: selectedState,
           domain,
+          fileNames: uploadedNames,
           savedAt: new Date().toLocaleDateString([], {
             month: 'short',
             day: 'numeric',
@@ -359,6 +504,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       `Project: ${projectName || 'Not specified'}`,
       `Jurisdiction: ${selectedState}`,
       `Domain: ${r.domain.toUpperCase()}`,
+      ...(reportFileNames.length > 0
+        ? [`Files Checked (${reportFileNames.length}): ${reportFileNames.join(', ')}`]
+        : []),
       `NOC Eligibility Verdict: ${overallVerdict}`,
       `Readiness: ${r.readinessLevel}`,
       '',
@@ -369,6 +517,13 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
     if (r.summary && r.verdictExplanation && r.summary !== r.verdictExplanation) {
       lines.push('', `SUMMARY`, r.summary);
+    }
+
+    if (Array.isArray(r.extractedDetails) && r.extractedDetails.length > 0) {
+      lines.push('', `ALL EXTRACTED DETAILS FROM UPLOADED FILES & SUBMISSION`);
+      r.extractedDetails.forEach((d) => {
+        lines.push(`- ${d.label}: ${d.value}${d.source ? ` [${d.source}]` : ''}`);
+      });
     }
 
     if (Array.isArray(r.departmentVerdicts) && r.departmentVerdicts.length > 0) {
@@ -800,96 +955,231 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           />
         </label>
 
-        {/* Attachment & Submit Row */}
-        <div className="space-y-3 pt-1">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept=".pdf,image/jpeg,image/png,image/webp"
-                onChange={handleFileChange}
-                className="hidden"
-              />
+        {/* Multi-File PDF & Photo Dropzone with Full File Details */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`p-5 app-radius border-2 border-dashed transition-colors space-y-4 ${
+            isDragging ? 'accent-border ' + surface.panelMuted : `${surface.border} ${surface.panelMuted}`
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,image/jpeg,image/png,image/webp"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          {attachments.length === 0 ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-1">
+              <div className="flex items-start gap-3">
+                <div className={`p-2.5 app-radius-sm border shrink-0 ${surface.border} ${surface.panel}`}>
+                  <Upload className="h-4 w-4 accent-text" />
+                </div>
+                <div className="space-y-0.5">
+                  <p className={`text-sm font-semibold ${surface.textPrimary}`}>
+                    Drop PDFs or photos here, or browse files
+                  </p>
+                  <p className={`text-xs ${surface.textMuted}`}>
+                    Up to {MAX_FILES} files · max 15 MB each (PDF, JPG, PNG, WebP). Shows full file
+                    details, previews, and reads every measurement/field inside.
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={attachments.length >= MAX_FILES}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium app-radius-sm whitespace-nowrap shrink-0 disabled:opacity-50 ${surface.panelMuted} ${surface.textPrimary}`}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium app-radius-sm accent-bg whitespace-nowrap shrink-0"
               >
-                <Paperclip className="h-3.5 w-3.5" />
-                <span>
-                  {attachments.length > 0
-                    ? `Add More Files (${attachments.length}/${MAX_FILES})`
-                    : 'Attach PDFs or Photos'}
-                </span>
+                <FileImage className="h-3.5 w-3.5" />
+                <span>Attach PDFs or Photos</span>
               </button>
-              <span className={`text-[11px] tabular-nums ${surface.textMuted}`}>
-                Up to {MAX_FILES} files · max 15 MB each (PDF, JPG, PNG, WebP)
-              </span>
-              {attachments.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAttachments([]);
-                    setFileError(null);
-                  }}
-                  className={`text-[11px] transition-colors ${surface.textMuted} hover:text-rose-500`}
-                >
-                  Clear all
-                </button>
-              )}
             </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Checking Standards...</span>
-                </>
-              ) : (
-                <>
-                  <ClipboardCheck className="h-4 w-4" />
-                  <span>Check NOC Eligibility &amp; Fixes</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {attachments.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {attachments.map((item) => (
-                <div
-                  key={item.id}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs app-radius-sm border ${surface.border} ${surface.panelMuted} ${surface.textPrimary}`}
-                >
-                  <FileText className="h-3.5 w-3.5 shrink-0 accent-text" />
-                  <span className="max-w-[200px] truncate">{item.fileName}</span>
-                  <span className={`text-[11px] tabular-nums ${surface.textMuted}`}>
-                    {formatBytes(item.sizeBytes)}
-                  </span>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={`text-xs font-semibold tabular-nums ${surface.textPrimary}`}>
+                  Attached Files &amp; Full Details ({attachments.length}/{MAX_FILES} ·{' '}
+                  {formatBytes(attachments.reduce((sum, item) => sum + item.sizeBytes, 0))} total ·
+                  max 15 MB each)
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => removeAttachment(item.id)}
-                    aria-label={`Remove ${item.fileName}`}
-                    className={`${surface.textMuted} hover:text-rose-500`}
+                    disabled={attachments.length >= MAX_FILES}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium app-radius-sm border disabled:opacity-50 ${surface.border} ${surface.textPrimary}`}
+                  >
+                    <Paperclip className="h-3.5 w-3.5" />
+                    <span>Add more files</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearAllAttachments}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-500 hover:underline"
                   >
                     <X className="h-3.5 w-3.5" />
+                    <span>Clear all</span>
                   </button>
                 </div>
-              ))}
-              <span className={`text-[11px] tabular-nums ml-1 ${surface.textMuted}`}>
-                Total: {formatBytes(attachments.reduce((sum, item) => sum + item.sizeBytes, 0))}
-              </span>
+              </div>
+
+              <div className="space-y-3">
+                {attachments.map((file, idx) => {
+                  const isPdf = file.mimeType === 'application/pdf';
+                  const pdfExpanded = openPdfIds.includes(file.id);
+                  return (
+                    <div
+                      key={file.id}
+                      className={`p-4 app-radius-sm border space-y-3 ${surface.border} ${surface.panel}`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+                        {isPdf ? (
+                          <div
+                            className={`h-24 w-32 flex flex-col items-center justify-center gap-1 app-radius-sm border shrink-0 ${surface.border} ${surface.panelMuted}`}
+                          >
+                            <FileText className="h-7 w-7 accent-text" />
+                            <span className={`text-[10px] font-medium tabular-nums ${surface.textMuted}`}>
+                              {file.pageCount
+                                ? `${file.pageCount} Page${file.pageCount > 1 ? 's' : ''}`
+                                : 'PDF File'}
+                            </span>
+                          </div>
+                        ) : (
+                          <img
+                            src={file.previewUrl}
+                            alt={file.fileName}
+                            className={`h-24 w-32 object-cover app-radius-sm border shrink-0 bg-white/5 ${surface.border}`}
+                          />
+                        )}
+
+                        <div className="flex-1 min-w-0 space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className={`text-sm font-semibold break-all ${surface.textPrimary}`}>
+                                {idx + 1}. {file.fileName}
+                              </div>
+                              <div className={`text-[11px] ${surface.textMuted}`}>
+                                {formatMimeLabel(file.mimeType)} ({file.mimeType})
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeAttachment(file.id)}
+                              aria-label={`Remove ${file.fileName}`}
+                              className={`p-1 shrink-0 ${surface.textMuted} hover:text-rose-500`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs pt-2 border-t border-black/10 dark:border-white/10">
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                File Size
+                              </span>
+                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                {formatBytes(file.sizeBytes)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                Type
+                              </span>
+                              <span className={`font-medium ${surface.textPrimary}`}>
+                                {isPdf ? 'PDF Document' : 'Image Photo'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                {isPdf ? 'Estimated Pages' : 'Dimensions'}
+                              </span>
+                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                {isPdf
+                                  ? file.pageCount
+                                    ? `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`
+                                    : 'Multi/Single'
+                                  : file.dimensions || 'Reading...'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
+                                Last Modified
+                              </span>
+                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                {formatFileDate(file.lastModified)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {isPdf && (
+                            <button
+                              type="button"
+                              onClick={() => togglePdfPreview(file.id)}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium accent-text hover:underline"
+                            >
+                              {pdfExpanded ? (
+                                <>
+                                  <EyeOff className="h-3.5 w-3.5" />
+                                  <span>Hide PDF Preview</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="h-3.5 w-3.5" />
+                                  <span>Preview PDF Document</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isPdf && pdfExpanded && (
+                        <iframe
+                          src={file.previewUrl}
+                          title={file.fileName}
+                          className={`w-full h-[360px] app-radius-sm border bg-white ${surface.border}`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
+        </div>
 
-          {fileError && <p className="text-xs text-rose-500">{fileError}</p>}
+        {fileError && <p className="text-xs text-rose-500">{fileError}</p>}
+
+        {/* Submit Row */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <span className={`text-xs ${surface.textMuted}`}>
+            Extracts every readable value, spec, lab reading, and reference from all uploaded PDFs,
+            photos, and text.
+          </span>
+          <button
+            type="submit"
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Reading &amp; Checking...</span>
+              </>
+            ) : (
+              <>
+                <ClipboardCheck className="h-4 w-4" />
+                <span>Check NOC Eligibility &amp; Fixes</span>
+              </>
+            )}
+          </button>
         </div>
 
         {error && <p className="text-xs text-rose-500">{error}</p>}
@@ -991,6 +1281,132 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
           {report.scopeStatus === 'IN_SCOPE' && (
             <>
+              {/* All Extracted Details from Uploaded Files & Submission */}
+              {report.extractedDetails && report.extractedDetails.length > 0 && (
+                <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                        All Details Read from Your Uploaded Files &amp; Data
+                      </h3>
+                      <p className={`text-xs ${surface.textMuted}`}>
+                        Every specification, measurement, test reading, reference number, and date
+                        extracted from your submission.
+                      </p>
+                    </div>
+                    <span className={`text-xs tabular-nums ${surface.textMuted}`}>
+                      {report.extractedDetails.length} detail
+                      {report.extractedDetails.length > 1 ? 's' : ''} extracted
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {report.extractedDetails.map((detail, idx) => (
+                      <div
+                        key={`${detail.label}-${idx}`}
+                        className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span
+                            className={`text-[11px] font-medium uppercase tracking-wide ${surface.textMuted}`}
+                          >
+                            {detail.label}
+                          </span>
+                          {detail.source && (
+                            <span
+                              className={`text-[10px] truncate max-w-[130px] ${surface.textMuted}`}
+                              title={detail.source}
+                            >
+                              {detail.source}
+                            </span>
+                          )}
+                        </div>
+                        <div className={`text-sm font-medium break-words ${surface.textPrimary}`}>
+                          {detail.value}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Uploaded PDF / Photo Reference Gallery (when files are active in memory) */}
+              {attachments.some((item) => reportFileNames.includes(item.fileName)) && (
+                <section className={`no-print p-6 app-radius space-y-4 ${surface.panel}`}>
+                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                    Uploaded Document &amp; Photo Reference (
+                    {attachments.filter((item) => reportFileNames.includes(item.fileName)).length})
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {attachments
+                      .filter((item) => reportFileNames.includes(item.fileName))
+                      .map((file) => {
+                        const isPdf = file.mimeType === 'application/pdf';
+                        const pdfExpanded = openPdfIds.includes(`report-${file.id}`);
+                        return (
+                          <div
+                            key={file.id}
+                            className={`p-3.5 app-radius-sm border space-y-2.5 ${surface.border} ${surface.panelMuted}`}
+                          >
+                            {isPdf ? (
+                              <>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <FileText className="h-4 w-4 accent-text shrink-0" />
+                                    <span
+                                      className={`text-xs font-semibold truncate ${surface.textPrimary}`}
+                                    >
+                                      {file.fileName}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => togglePdfPreview(`report-${file.id}`)}
+                                    className="text-[11px] font-medium accent-text hover:underline shrink-0"
+                                  >
+                                    {pdfExpanded ? 'Hide PDF' : 'View PDF'}
+                                  </button>
+                                </div>
+                                <div className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+                                  {formatBytes(file.sizeBytes)}
+                                  {file.pageCount
+                                    ? ` · ${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`
+                                    : ''}
+                                  {' · '}
+                                  {formatFileDate(file.lastModified)}
+                                </div>
+                                {pdfExpanded && (
+                                  <iframe
+                                    src={file.previewUrl}
+                                    title={`Reference ${file.fileName}`}
+                                    className={`w-full h-[320px] app-radius-sm border bg-white ${surface.border}`}
+                                  />
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <img
+                                  src={file.previewUrl}
+                                  alt={file.fileName}
+                                  className={`w-full max-h-[260px] object-contain app-radius-sm border bg-white/5 ${surface.border}`}
+                                />
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className={`font-medium truncate ${surface.textPrimary}`}>
+                                    {file.fileName}
+                                  </span>
+                                  <span className={`tabular-nums shrink-0 ${surface.textMuted}`}>
+                                    {formatBytes(file.sizeBytes)}
+                                    {file.dimensions ? ` · ${file.dimensions}` : ''}
+                                  </span>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </section>
+              )}
+
               {/* All Three Departments — NOC Status */}
               {activeDepartmentVerdicts.length > 0 && (
                 <section className="space-y-3">

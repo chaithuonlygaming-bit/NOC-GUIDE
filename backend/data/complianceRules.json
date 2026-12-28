@@ -97,6 +97,18 @@
         }
       },
       "summary": { "type": "string" },
+      "extractedDetails": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": { "type": "string" },
+            "value": { "type": "string" },
+            "source": { "type": "string" }
+          },
+          "required": ["label", "value", "source"]
+        }
+      },
       "checks": {
         "type": "array",
         "items": {
@@ -158,6 +170,7 @@
       "improvementsToGetNoc",
       "departmentVerdicts",
       "summary",
+      "extractedDetails",
       "checks",
       "flawsAndChanges",
       "suggestions",

@@ -617,6 +617,19 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
         .slice(0, 8)
     : [];
 
+  const rawDetails = Array.isArray(raw.extractedDetails) ? raw.extractedDetails : [];
+  const extractedDetails =
+    allowedScope === 'OUT_OF_SCOPE'
+      ? []
+      : rawDetails
+          .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+          .map((d) => ({
+            label: str(d.label, 'Detail'),
+            value: str(d.value, 'Not readable'),
+            source: str(d.source, 'Submission'),
+          }))
+          .slice(0, 40);
+
   const checklist = Array.isArray(raw.checklist)
     ? raw.checklist.filter((item): item is string => typeof item === 'string' && !!item.trim())
     : [];
@@ -639,6 +652,7 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
     verdictExplanation: str(raw.verdictExplanation, str(raw.summary, 'Compliance review completed.')),
     improvementsToGetNoc,
     departmentVerdicts,
+    extractedDetails,
     summary: str(raw.summary, 'Compliance review completed.'),
     checks,
     flawsAndChanges,
@@ -1554,12 +1568,13 @@ async function createServer() {
         submittedData || '(Refer to attached document(s)/image(s).)',
         '',
         'Tasks:',
-        '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", domain to "out_of_scope", readinessLevel to "Out of Scope", nocVerdict to "Out of Scope", verdictHeadline to "Coming soon", verdictExplanation to "Coming soon", summary strictly to "Coming soon", improvementsToGetNoc to [], and departmentVerdicts to [].',
-        '2. Clearly answer WHETHER THE USER WILL GET AN NOC RIGHT NOW based directly on the exact details/measurements across ALL submitted text and attached files: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct one-line verdict, and write verdictExplanation referencing the user\'s actual submitted numbers/facts (height, setbacks, tank size, built-up area, green belt %, STP/ETP capacity, pH/BOD/COD/TSS, stack height, etc.) to explain clearly why they do or do not qualify right now (never guarantee final government approval).',
-        '3. Always populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb"): for departments covered by the submitted data give "Likely Eligible", "Needs Improvements", or "Not Eligible Yet" with a specific answer citing their values and topImprovement; for any department where no relevant specs were submitted, set verdict to "More Details Needed" and state what data is needed.',
-        '4. In improvementsToGetNoc, list 3 to 6 concise, prioritized, concrete improvements needed to get the NOC (referencing exact shortfalls and target values/systems/documents).',
-        '5. Compare every available parameter against applicable central/state government standards and reputable technical/compliance references. Mark each parameter as Compliant, Gap, Missing, or Review.',
-        '6. Identify flaws, missing critical measurements, outdated limits, or inconsistencies in flawsAndChanges, give field-by-field modification recommendations in suggestions, and provide a concise final filing checklist.',
+        '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", domain to "out_of_scope", readinessLevel to "Out of Scope", nocVerdict to "Out of Scope", verdictHeadline to "Coming soon", verdictExplanation to "Coming soon", summary strictly to "Coming soon", improvementsToGetNoc to [], departmentVerdicts to [], and extractedDetails to [].',
+        '2. In extractedDetails, exhaustively list EVERY readable fact, specification, table reading, lab test value, measurement, document title, reference/application/certificate number, date, applicant/project name, address/city/state, occupancy/industry category, plot area, built-up area, height, floors, road width, setbacks, staircase/exit widths, fire water tanks, pumps, sprinklers, alarms, STP/ETP capacity, pH/BOD/COD/TSS/O&G/emission readings, DG/stack height, hazardous/solid waste details, green belt %, rainwater harvesting, and remarks found across ALL uploaded PDFs, photos, and text. For each item set source to the exact file name (e.g. "report.pdf") or "Submitted Text". Never invent unreadable values—if a field label is visible but blank/illegible, note "Blank / Unreadable".',
+        '3. Clearly answer WHETHER THE USER WILL GET AN NOC RIGHT NOW based directly on the exact details/measurements across ALL submitted text and attached files: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct one-line verdict, and write verdictExplanation referencing the user\'s actual submitted numbers/facts to explain clearly why they do or do not qualify right now (never guarantee final government approval).',
+        '4. Always populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb"): for departments covered by the submitted data give "Likely Eligible", "Needs Improvements", or "Not Eligible Yet" with a specific answer citing their values and topImprovement; for any department where no relevant specs were submitted, set verdict to "More Details Needed" and state what data is needed.',
+        '5. In improvementsToGetNoc, list 3 to 6 concise, prioritized, concrete improvements needed to get the NOC (referencing exact shortfalls and target values/systems/documents).',
+        '6. Compare every available parameter against applicable central/state government standards and reputable technical/compliance references. Mark each parameter as Compliant, Gap, Missing, or Review.',
+        '7. Identify flaws, missing critical measurements, outdated limits, or inconsistencies in flawsAndChanges, give field-by-field modification recommendations in suggestions, and provide a concise final filing checklist.',
       ]
         .filter(Boolean)
         .join('\n');

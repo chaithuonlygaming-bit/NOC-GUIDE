@@ -116,6 +116,12 @@ export interface DepartmentNocVerdict {
   topImprovement: string;
 }
 
+export interface DocumentDetailField {
+  label: string;
+  value: string;
+  source?: string;
+}
+
 export interface ComplianceReport {
   scopeStatus: 'IN_SCOPE' | 'OUT_OF_SCOPE';
   domain: 'fire' | 'environment' | 'pcb' | 'mixed' | 'out_of_scope';
@@ -125,6 +131,7 @@ export interface ComplianceReport {
   verdictExplanation?: string;
   improvementsToGetNoc?: string[];
   departmentVerdicts?: DepartmentNocVerdict[];
+  extractedDetails?: DocumentDetailField[];
   summary: string;
   checks: ComplianceCheckItem[];
   flawsAndChanges: ComplianceFlawItem[];
@@ -139,6 +146,7 @@ export interface SavedReportEntry {
   projectType: string;
   jurisdiction: string;
   domain: NocDomain;
+  fileNames?: string[];
   savedAt: string;
   report: ComplianceReport;
   appliedFixes: number[];

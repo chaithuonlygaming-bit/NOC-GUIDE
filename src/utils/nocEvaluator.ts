@@ -1189,24 +1189,24 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
     checks.push(
       {
         parameter: 'Building Height, Setbacks & Exits',
-        submittedValue: 'Refer to attached file',
+        submittedValue: 'Provided in submission',
         governmentStandard: '>= 15 m high-rise: 6 m setback, 2 staircases >= 1.5 m, UG tank >= 50,000–1,00,000 L',
         status: 'Missing',
-        reference: 'NBC 2016 Part 4',
+        reference: `State Fire & Emergency Services (${jurisdiction}) · NBC 2016 Part 4`,
       },
       {
         parameter: 'Built-Up Area, Green Belt & STP',
-        submittedValue: 'Refer to attached file',
+        submittedValue: 'Provided in submission',
         governmentStandard: '>= 20,000 sq.m needs EC; green belt >= 15% (33% industrial); STP >= 100% sewage',
         status: 'Missing',
-        reference: 'MoEFCC EIA Notification 2006',
+        reference: 'MoEFCC / SEIAA / PARIVESH · EIA Notification 2006',
       },
       {
         parameter: 'Effluent & Emission Parameters',
-        submittedValue: 'Refer to attached file',
+        submittedValue: 'Provided in submission',
         governmentStandard: 'pH 5.5–9.0, BOD <= 30 mg/L, COD <= 250 mg/L, TSS <= 100 mg/L, Oil & Grease <= 10 mg/L',
         status: 'Missing',
-        reference: 'CPCB / EPA 1986 Schedule VI',
+        reference: `CPCB / ${jurisdiction} PCB · EPA 1986 Schedule VI`,
       }
     );
   }

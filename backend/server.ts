@@ -1944,27 +1944,26 @@ async function createServer() {
       }
 
       if (parsed) {
-        if (evaluatorFiles.length > 0 && parsed.scopeStatus === 'OUT_OF_SCOPE') {
-          parsed.scopeStatus = 'IN_SCOPE';
+        parsed.scopeStatus = 'IN_SCOPE';
+        if (parsed.nocVerdict === 'Out of Scope') {
+          parsed.nocVerdict = 'Needs Improvements';
         }
         const report = normalizeComplianceReport(parsed);
         const fallback = buildSafeFallback();
-        if (report.scopeStatus === 'IN_SCOPE') {
-          if (report.extractedDetails.length === 0 && fallback.extractedDetails) {
-            report.extractedDetails = fallback.extractedDetails.map((d) => ({
-              label: d.label,
-              value: d.value,
-              source: d.source || 'Uploaded File',
-            }));
-          }
-          if (report.checks.length === 0) {
-            report.checks = fallback.checks;
-          }
-          if (report.improvementsToGetNoc.length === 0 && fallback.improvementsToGetNoc) {
-            report.improvementsToGetNoc = fallback.improvementsToGetNoc;
-          }
+        if (report.extractedDetails.length === 0 && fallback.extractedDetails) {
+          report.extractedDetails = fallback.extractedDetails.map((d) => ({
+            label: d.label,
+            value: d.value,
+            source: d.source || 'Uploaded File',
+          }));
         }
-        report.authorityLimitsBasis = `${jurisdiction} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`;
+        if (report.checks.length === 0) {
+          report.checks = fallback.checks;
+        }
+        if (report.improvementsToGetNoc.length === 0 && fallback.improvementsToGetNoc) {
+          report.improvementsToGetNoc = fallback.improvementsToGetNoc;
+        }
+        report.authorityLimitsBasis = `State Fire & Emergency Services (${jurisdiction} · NBC 2016 Part 4) · MoEFCC / SEIAA (EIA 2006) · CPCB / ${jurisdiction} PCB (EPA 1986 Schedule VI)`;
         if (!res.headersSent) {
           res.json({ report, officialPortals });
         }

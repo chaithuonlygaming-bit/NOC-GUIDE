@@ -45,6 +45,7 @@ import {
   computeNocPredictionScore,
   extractReadableTextFromBase64,
 } from '../utils/nocEvaluator';
+import governmentLimitsData from '../../backend/data/governmentLimits.json';
 
 interface DataCheckerViewProps {
   config: ThemeConfig;
@@ -196,13 +197,13 @@ function readImageDimensions(previewUrl: string): Promise<string | undefined> {
 }
 
 function readBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
       const result = typeof reader.result === 'string' ? reader.result : '';
       resolve(result.includes(',') ? result.split(',')[1] : result);
     };
-    reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));
+    reader.onerror = () => resolve('');
     reader.readAsDataURL(file);
   });
 }
@@ -552,9 +553,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       if (requestId !== checkRequestIdRef.current) return;
       const raw = payload.report ?? {};
       const localFallback = buildLocalPrediction();
-      const forceInScope = activeFiles.length > 0 || submittedData.trim().length > 0;
-      const effectiveScope: ComplianceReport['scopeStatus'] =
-        forceInScope || raw.scopeStatus !== 'OUT_OF_SCOPE' ? 'IN_SCOPE' : 'OUT_OF_SCOPE';
+      const effectiveScope: ComplianceReport['scopeStatus'] = 'IN_SCOPE';
       const extractedDetails =
         Array.isArray(raw.extractedDetails) && raw.extractedDetails.length > 0
           ? raw.extractedDetails
@@ -839,13 +838,13 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const statusTone = (status: string) => {
     switch (status) {
       case 'Compliant':
-        return { text: 'text-emerald-500', icon: <CheckCircle2 className="h-3.5 w-3.5" /> };
+        return { label: 'Pass — Within Limit', text: 'text-emerald-500', icon: <CheckCircle2 className="h-3.5 w-3.5" /> };
       case 'Gap':
-        return { text: 'text-rose-500', icon: <AlertTriangle className="h-3.5 w-3.5" /> };
+        return { label: 'Below Limit — Needs Fix', text: 'text-rose-500', icon: <AlertTriangle className="h-3.5 w-3.5" /> };
       case 'Missing':
-        return { text: 'text-amber-500', icon: <HelpCircle className="h-3.5 w-3.5" /> };
+        return { label: 'Verify With Details', text: 'text-amber-500', icon: <HelpCircle className="h-3.5 w-3.5" /> };
       default:
-        return { text: 'text-sky-500', icon: <HelpCircle className="h-3.5 w-3.5" /> };
+        return { label: 'Authority Review', text: 'text-sky-500', icon: <HelpCircle className="h-3.5 w-3.5" /> };
     }
   };
 
@@ -961,6 +960,27 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const ringRadius = 40;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - Math.max(0, Math.min(100, activePercentage)) / 100);
+  const activeAuthorityGroups = useMemo(() => {
+    const activeDom = report?.domain || domain;
+    const keys: Array<'fire' | 'environment' | 'pcb'> =
+      activeDom === 'fire' || activeDom === 'environment' || activeDom === 'pcb'
+        ? [activeDom]
+        : ['fire', 'environment', 'pcb'];
+    return keys.map((key) => {
+      const dept = governmentLimitsData.departments[key];
+      return {
+        key,
+        authority: dept.authority.replace(/State Pollution Control Board/i, `${selectedState} PCB`),
+        limits: dept.limits,
+      };
+    });
+  }, [domain, report?.domain, selectedState]);
+  const yesNoShort =
+    activeVerdict === 'Likely Eligible'
+      ? 'YES — Likely to Get NOC'
+      : activeVerdict === 'Not Eligible Yet'
+        ? 'NO — Not Eligible Yet'
+        : 'CONDITIONAL — Fix Gaps First';
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
@@ -1605,6 +1625,55 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
             {report.scopeStatus === 'IN_SCOPE' ? (
               <div className="space-y-4 pt-3 border-t border-black/10 dark:border-white/10">
+                {/* 3-Part Instant Decision Summary: Can We Get NOC? · Percentage · Authority */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className={`p-3.5 app-radius-sm border space-y-1 ${activeVerdictMeta.border} ${surface.panelMuted}`}>
+                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                      Can We Get NOC?
+                    </div>
+                    <div className={`text-sm font-bold leading-snug ${activeVerdictMeta.text}`}>
+                      {yesNoShort}
+                    </div>
+                    <div className={`text-[11px] ${surface.textMuted}`}>
+                      {activeVerdict === 'Likely Eligible'
+                        ? 'Submitted values meet baseline limits.'
+                        : activeVerdict === 'Not Eligible Yet'
+                          ? 'Resolve flagged limit gaps before applying.'
+                          : 'Meet or add remaining parameters to raise score.'}
+                    </div>
+                  </div>
+                  <div className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}>
+                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                      Predicted NOC Percentage
+                    </div>
+                    <div className={`text-sm font-bold tabular-nums ${pctTextColor}`}>
+                      {activePercentage}% — {activeChanceLabel}
+                    </div>
+                    <div className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+                      {activePotentialPct > activePercentage
+                        ? `Up to ${activePotentialPct}% after resolving flagged gaps`
+                        : 'Strong alignment with government baseline'}
+                    </div>
+                  </div>
+                  <div className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}>
+                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                      Issuing Authorities ({selectedState})
+                    </div>
+                    <div className={`text-xs font-semibold leading-snug ${surface.textPrimary}`}>
+                      {activeAuthorityGroups.map((g) =>
+                        g.key === 'fire'
+                          ? 'State Fire & Emergency Services'
+                          : g.key === 'environment'
+                            ? 'MoEFCC / SEIAA'
+                            : `CPCB / ${selectedState} PCB`
+                      ).join(' · ')}
+                    </div>
+                    <div className={`text-[11px] ${surface.textMuted}`}>
+                      NBC 2016 Part 4 · EIA 2006 · EPA Schedule VI
+                    </div>
+                  </div>
+                </div>
+
                 {/* Predicted NOC Approval Percentage Gauge */}
                 <div
                   className={`flex flex-col sm:flex-row sm:items-center gap-5 p-4 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
@@ -2002,18 +2071,23 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
               {/* Standards Comparison Table */}
               {report.checks.length > 0 && (
                 <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                    Government Standard Comparison
-                  </h3>
+                  <div className="space-y-0.5">
+                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                      Your Details vs. Government Standard Limits &amp; Authority
+                    </h3>
+                    <p className={`text-xs ${surface.textMuted}`}>
+                      Direct comparison of details provided in your file/submission against official {selectedState} &amp; central authority limits.
+                    </p>
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
                         <tr className={`border-b text-xs ${surface.border} ${surface.textMuted}`}>
                           <th className="py-2.5 pr-4 font-medium">Parameter</th>
-                          <th className="py-2.5 pr-4 font-medium">Submitted Data</th>
-                          <th className="py-2.5 pr-4 font-medium">Government Standard</th>
+                          <th className="py-2.5 pr-4 font-medium">Your Provided Detail</th>
+                          <th className="py-2.5 pr-4 font-medium">Official Government Limit</th>
                           <th className="py-2.5 pr-4 font-medium">Status</th>
-                          <th className="py-2.5 font-medium">Reference</th>
+                          <th className="py-2.5 font-medium">Authority / Standard</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-black/10 dark:divide-white/10">
@@ -2035,7 +2109,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                                   className={`inline-flex items-center gap-1.5 text-xs font-medium ${tone.text}`}
                                 >
                                   {tone.icon}
-                                  <span>{item.status}</span>
+                                  <span>{tone.label}</span>
                                 </span>
                               </td>
                               <td className={`py-3 text-xs ${surface.textMuted}`}>
@@ -2049,6 +2123,59 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                   </div>
                 </section>
               )}
+
+              {/* Official Government Authority Limits Reference */}
+              <section className={`p-6 app-radius space-y-5 ${surface.panel}`}>
+                <div className="space-y-0.5">
+                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                    Official Government Limits &amp; Issuing Authorities ({selectedState})
+                  </h3>
+                  <p className={`text-xs ${surface.textMuted}`}>
+                    Standard thresholds enforced by Fire, Environment, and Pollution Control authorities used to calculate your NOC percentage.
+                  </p>
+                </div>
+                <div className="space-y-5">
+                  {activeAuthorityGroups.map((group) => (
+                    <div key={group.key} className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {deptMeta(group.key).icon}
+                        <span className={`text-sm font-semibold ${surface.textPrimary}`}>
+                          {deptMeta(group.key).title}
+                        </span>
+                        <span className={`text-xs ${surface.textMuted}`}>
+                          — Issuing Authority: {group.authority}
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className={`border-b ${surface.border} ${surface.textMuted}`}>
+                              <th className="py-2 pr-4 font-medium w-[24%]">Parameter</th>
+                              <th className="py-2 pr-4 font-medium w-[52%]">Official Government Limit</th>
+                              <th className="py-2 font-medium w-[24%]">Act / Code Reference</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                            {group.limits.map((lim) => (
+                              <tr key={lim.id} className="align-top">
+                                <td className={`py-2 pr-4 font-medium ${surface.textPrimary}`}>
+                                  {lim.parameter}
+                                </td>
+                                <td className={`py-2 pr-4 tabular-nums ${surface.textSecondary}`}>
+                                  {lim.limitText}
+                                </td>
+                                <td className={`py-2 ${surface.textMuted}`}>
+                                  {lim.reference}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
 
               {/* Flaws & Checkable Data Modification Sheet */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">

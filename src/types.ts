@@ -129,6 +129,8 @@ export interface ComplianceReport {
   nocVerdict?: NocVerdictStatus;
   verdictHeadline?: string;
   verdictExplanation?: string;
+  predictionConfidence?: 'High' | 'Medium' | 'Preliminary';
+  authorityLimitsBasis?: string;
   improvementsToGetNoc?: string[];
   departmentVerdicts?: DepartmentNocVerdict[];
   extractedDetails?: DocumentDetailField[];

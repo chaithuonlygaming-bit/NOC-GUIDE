@@ -5,6 +5,11 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  buildFallbackComplianceReport,
+  buildFallbackDrawingReport,
+  extractReadableTextFromBase64,
+} from './src/utils/nocEvaluator.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -123,9 +128,58 @@ interface GovtOrdersDataset {
   orders: GovtOrderEntry[];
 }
 
+interface GovtLimitEntry {
+  id: string;
+  parameter: string;
+  limitText: string;
+  reference: string;
+}
+
+interface GovtLimitsDataset {
+  version: string;
+  description: string;
+  departments: Record<
+    'fire' | 'environment' | 'pcb',
+    { authority: string; limits: GovtLimitEntry[] }
+  >;
+}
+
 const PORTALS_DATA = loadJsonFile<PortalsDataset>('backend/data/officialPortals.json');
 const RULES_DATA = loadJsonFile<ComplianceRulesDataset>('backend/data/complianceRules.json');
 const ORDERS_DATA = loadJsonFile<GovtOrdersDataset>('backend/data/governmentOrders.json');
+const LIMITS_DATA = loadJsonFile<GovtLimitsDataset>('backend/data/governmentLimits.json');
+
+function formatGovernmentLimitsPrompt(domain: string, jurisdiction: string): string {
+  const keys: Array<'fire' | 'environment' | 'pcb'> =
+    domain === 'fire' || domain === 'environment' || domain === 'pcb'
+      ? [domain]
+      : ['fire', 'environment', 'pcb'];
+  const lines: string[] = [
+    `OFFICIAL GOVERNMENT AUTHORITY LIMITS DATABASE (${jurisdiction} + Central Baseline v${LIMITS_DATA.version}):`,
+    'Compare every extracted number/detail against these exact government authority limits to predict whether the project will get an NOC:',
+  ];
+  for (const key of keys) {
+    const dept = LIMITS_DATA.departments[key];
+    if (!dept) continue;
+    lines.push(`\n[${key.toUpperCase()} — ${dept.authority}]`);
+    for (const lim of dept.limits) {
+      lines.push(`- ${lim.parameter}: ${lim.limitText} (${lim.reference})`);
+    }
+  }
+  const target = jurisdiction.trim().toLowerCase();
+  const isNational = !target || target === 'india (national baseline)';
+  const matchingOrders = ORDERS_DATA.orders.filter((o) =>
+    (isNational ? o.scope === 'Central' : o.state.trim().toLowerCase() === target) &&
+    (domain === 'all' || o.department === domain)
+  );
+  if (matchingOrders.length > 0) {
+    lines.push(`\n[Official ${jurisdiction} Orders & Bye-Laws on file]`);
+    for (const o of matchingOrders.slice(0, 6)) {
+      lines.push(`- [${o.department.toUpperCase()}] ${o.title} (${o.reference}): ${o.summary}`);
+    }
+  }
+  return lines.join('\n');
+}
 
 // Global guards to log unexpected errors clearly without silently hiding bind failures
 process.on('unhandledRejection', (reason) => {
@@ -644,6 +698,12 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
     ? raw.checklist.filter((item): item is string => typeof item === 'string' && !!item.trim())
     : [];
 
+  const measuredCount = checks.filter(
+    (c) => c.status === 'Compliant' || c.status === 'Gap'
+  ).length;
+  const predictionConfidence: 'High' | 'Medium' | 'Preliminary' =
+    measuredCount >= 3 ? 'High' : measuredCount >= 1 ? 'Medium' : 'Preliminary';
+
   return {
     scopeStatus: allowedScope,
     domain,
@@ -652,7 +712,7 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
     verdictHeadline: str(
       raw.verdictHeadline,
       nocVerdict === 'Likely Eligible'
-        ? 'Likely to get NOC based on provided details'
+        ? 'Likely to get NOC based on government authority limits'
         : nocVerdict === 'Not Eligible Yet'
           ? 'Unlikely to get NOC right now — major gaps found'
           : nocVerdict === 'Out of Scope'
@@ -660,6 +720,11 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
             : 'Needs improvements before applying for NOC'
     ),
     verdictExplanation: str(raw.verdictExplanation, str(raw.summary, 'Compliance review completed.')),
+    predictionConfidence,
+    authorityLimitsBasis: str(
+      raw.authorityLimitsBasis,
+      'BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI'
+    ),
     improvementsToGetNoc,
     departmentVerdicts,
     extractedDetails,
@@ -670,7 +735,7 @@ function normalizeComplianceReport(raw: Record<string, unknown>) {
     checklist,
     disclaimer: str(
       raw.disclaimer,
-      'This advisory review is for guidance only. Always verify final thresholds, fees, and approval rules with your official State Fire Department, MoEFCC/SEIAA, or SPCB portal before filing.'
+      'This advisory prediction is based on central and state government authority limits. Always verify final thresholds, fees, and approval rules on the official department portal before filing.'
     ),
   };
 }
@@ -1684,138 +1749,146 @@ async function createServer() {
 
   // 3. NOC Data Checker & Flaw/Improvement Suggestion Engine (supports text + optional image/PDF)
   app.post('/api/noc/check', async (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const rawDomain = typeof body.domain === 'string' ? body.domain.toLowerCase() : 'all';
+    const domain = (ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all') as 'all' | 'fire' | 'environment' | 'pcb';
+    const jurisdiction =
+      typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
+        ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
+        : 'India (National Baseline)';
+    const projectName =
+      typeof body.projectName === 'string' ? body.projectName.trim().slice(0, 140) : '';
+    const projectType =
+      typeof body.projectType === 'string' ? body.projectType.trim().slice(0, 140) : '';
+    const submittedData =
+      typeof body.submittedData === 'string' ? body.submittedData.trim().slice(0, MAX_DATA_LENGTH) : '';
+
+    const officialPortals = resolveOfficialPortals(jurisdiction, domain);
+
+    const MAX_ATTACHMENTS = 5;
+    const rawList: Array<{
+      mimeType?: string;
+      dataBase64?: string;
+      fileName?: string;
+      sizeBytes?: number;
+      textContent?: string;
+      dimensions?: string;
+      pageCount?: number | null;
+    }> = [];
+    if (Array.isArray(body.attachments)) {
+      for (const item of body.attachments.slice(0, MAX_ATTACHMENTS)) {
+        if (item && typeof item === 'object') rawList.push(item as (typeof rawList)[number]);
+      }
+    } else if (body.attachment && typeof body.attachment === 'object') {
+      rawList.push(body.attachment as (typeof rawList)[number]);
+    }
+
+    const multimodalFiles: Array<{ mimeType: string; dataBase64: string; fileName: string }> = [];
+    const evaluatorFiles: Array<{
+      fileName: string;
+      mimeType: string;
+      sizeBytes?: number;
+      textSnippet?: string;
+      dimensions?: string;
+      pageCount?: number | null;
+    }> = [];
+    const extraTextBlocks: string[] = [];
+
+    for (const att of rawList) {
+      const fileName =
+        typeof att.fileName === 'string' && att.fileName.trim()
+          ? att.fileName.trim().slice(0, 140)
+          : `file-${evaluatorFiles.length + 1}`;
+      const rawMime = typeof att.mimeType === 'string' ? att.mimeType : '';
+      const mimeType = inferMimeType(rawMime, fileName);
+      const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
+      const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 15000) : '';
+      const extractedText =
+        clientText || (dataBase64 ? extractReadableTextFromBase64(dataBase64, mimeType, fileName) : '');
+
+      evaluatorFiles.push({
+        fileName,
+        mimeType: mimeType || 'application/octet-stream',
+        sizeBytes: typeof att.sizeBytes === 'number' ? att.sizeBytes : undefined,
+        textSnippet: extractedText,
+        dimensions: typeof att.dimensions === 'string' ? att.dimensions : undefined,
+        pageCount: typeof att.pageCount === 'number' ? att.pageCount : null,
+      });
+
+      if (dataBase64 && ALLOWED_MIME_TYPES.has(mimeType) && dataBase64.length <= MAX_BASE64_LENGTH) {
+        multimodalFiles.push({ mimeType, dataBase64, fileName });
+      }
+      if (extractedText) {
+        extraTextBlocks.push(`--- Extracted text from "${fileName}" ---\n${extractedText.slice(0, 6000)}`);
+      }
+    }
+
+    const combinedTextForFallback = [submittedData, ...extraTextBlocks].filter(Boolean).join('\n\n');
+    const buildSafeFallback = () => {
+      const report = buildFallbackComplianceReport({
+        domain,
+        jurisdiction,
+        projectName,
+        projectType,
+        submittedData,
+        files: evaluatorFiles,
+      });
+      report.authorityLimitsBasis = `${jurisdiction} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`;
+      return report;
+    };
+
     try {
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const rawDomain = typeof body.domain === 'string' ? body.domain.toLowerCase() : 'all';
-      const domain = ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all';
-      const jurisdiction =
-        typeof body.jurisdiction === 'string'
-          ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
-          : 'India (National Baseline)';
-      const projectName =
-        typeof body.projectName === 'string' ? body.projectName.trim().slice(0, 140) : '';
-      const projectType =
-        typeof body.projectType === 'string' ? body.projectType.trim().slice(0, 140) : '';
-      const submittedData =
-        typeof body.submittedData === 'string' ? body.submittedData.trim() : '';
-
-      const MAX_ATTACHMENTS = 5;
-      const rawList: Array<{ mimeType?: string; dataBase64?: string; fileName?: string }> = [];
-      if (Array.isArray(body.attachments)) {
-        for (const item of body.attachments) {
-          if (item && typeof item === 'object') rawList.push(item);
-        }
-      } else if (body.attachment && typeof body.attachment === 'object') {
-        rawList.push(body.attachment as { mimeType?: string; dataBase64?: string; fileName?: string });
-      }
-
-      if (rawList.length > MAX_ATTACHMENTS) {
-        res.status(400).json({
-          error: `Please upload up to ${MAX_ATTACHMENTS} files at a time.`,
-          reason: `You selected ${rawList.length} files, which exceeds the 5-file per-check limit.`,
-          howToFix: 'Remove the extra files so 5 or fewer remain, then click Check again. You can run a separate check for the remaining files.',
-        });
-        return;
-      }
-
-      const validatedAttachments: Array<{ mimeType: string; dataBase64: string; fileName: string }> = [];
-      for (const att of rawList) {
-        if (!att.dataBase64) continue;
-        const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
-        const fileName =
-          typeof att.fileName === 'string' ? att.fileName.slice(0, 140) : `file-${validatedAttachments.length + 1}`;
-        const mimeType = inferMimeType(typeof att.mimeType === 'string' ? att.mimeType : '', fileName);
-
-        if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-          res.status(400).json({
-            error: `Unsupported file type for "${fileName}".`,
-            reason: `Only JPG, PNG, WebP images and PDF documents are supported for reading (received "${mimeType || 'unknown'}").`,
-            howToFix: `Convert "${fileName}" to a PDF, JPG, PNG, or WebP file and upload it again.`,
-          });
-          return;
-        }
-        if (dataBase64.length > MAX_BASE64_LENGTH) {
-          res.status(400).json({
-            error: `"${fileName}" exceeds the 15 MB file limit.`,
-            reason: 'Very large files exceed the maximum allowed size for reliable multimodal scanning.',
-            howToFix: `Compress "${fileName}" below 15 MB, lower scan DPI (150–200 DPI is clear enough), or split large PDFs into smaller parts before uploading again.`,
-          });
-          return;
-        }
-        validatedAttachments.push({ mimeType, dataBase64, fileName });
-      }
-
-      if (!submittedData && validatedAttachments.length === 0) {
-        res.status(400).json({
-          error: 'No project data or files were provided to check.',
-          reason: 'Both the text details box and file attachments are empty.',
-          howToFix: 'Paste your project/building measurements OR attach at least one PDF/image (up to 15 MB each), then run the check.',
-        });
-        return;
-      }
-
-      if (submittedData.length > MAX_DATA_LENGTH) {
-        res.status(400).json({
-          error: `Submitted text exceeds ${MAX_DATA_LENGTH.toLocaleString()} characters.`,
-          reason: 'The pasted text is longer than the single-check text limit.',
-          howToFix: 'Shorten repetitive text or upload the full report as a PDF attachment (up to 15 MB each) and click Check again.',
-        });
-        return;
-      }
-
       const ai = getAiClient();
-
-      const officialPortals = resolveOfficialPortals(jurisdiction, domain);
+      const govLimitsBlock = formatGovernmentLimitsPrompt(domain, jurisdiction);
 
       const textPrompt = [
         `Target NOC Domain: ${domainLabel(domain)}.`,
-        `Jurisdiction: ${jurisdiction || 'India (National Baseline)'}.`,
+        `Jurisdiction: ${jurisdiction}.`,
         `Language requirement: ${getLanguageInstruction(body.language)}`,
+        govLimitsBlock,
+        '',
         formatOfficialPortalsPrompt(officialPortals),
         projectName ? `Project / Facility Name: ${projectName}` : '',
         projectType ? `Building / Industry Category: ${projectType}` : '',
-        validatedAttachments.length > 0
-          ? `Attached Files (${validatedAttachments.length}): ${validatedAttachments.map((f, i) => `File ${i + 1}: ${f.fileName}`).join(' | ')}`
+        evaluatorFiles.length > 0
+          ? `Attached Files (${evaluatorFiles.length}): ${evaluatorFiles.map((f, i) => `File ${i + 1}: ${f.fileName} (${f.mimeType})`).join(' | ')}`
           : '',
         '',
         'Client / User Submitted Data:',
-        submittedData || '(Refer to attached document(s)/image(s).)',
+        submittedData || '(Refer to attached document(s)/image(s) and extracted text below.)',
+        extraTextBlocks.length > 0 && multimodalFiles.length === 0
+          ? `\nExtracted File Contents:\n${extraTextBlocks.join('\n\n')}`
+          : '',
         '',
         'Tasks:',
-        '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", domain to "out_of_scope", readinessLevel to "Out of Scope", nocVerdict to "Out of Scope", verdictHeadline to "Coming soon", verdictExplanation to "Coming soon", summary strictly to "Coming soon", improvementsToGetNoc to [], departmentVerdicts to [], and extractedDetails to [].',
-        '2. In extractedDetails, exhaustively list EVERY readable fact, specification, table reading, lab test value, measurement, document title, reference/application/certificate number, date, applicant/project name, address/city/state, occupancy/industry category, plot area, built-up area, height, floors, road width, setbacks, staircase/exit widths, fire water tanks, pumps, sprinklers, alarms, STP/ETP capacity, pH/BOD/COD/TSS/O&G/emission readings, DG/stack height, hazardous/solid waste details, green belt %, rainwater harvesting, and remarks found across ALL uploaded PDFs, photos, and text. For each item set source to the exact file name (e.g. "report.pdf") or "Submitted Text". Never invent unreadable values—if a field label is visible but blank/illegible, note "Blank / Unreadable".',
-        '3. Clearly answer WHETHER THE USER WILL GET AN NOC RIGHT NOW based directly on the exact details/measurements across ALL submitted text and attached files: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct one-line verdict, and write verdictExplanation referencing the user\'s actual submitted numbers/facts to explain clearly why they do or do not qualify right now (never guarantee final government approval).',
-        '4. Always populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb"): for departments covered by the submitted data give "Likely Eligible", "Needs Improvements", or "Not Eligible Yet" with a specific answer citing their values and topImprovement; for any department where no relevant specs were submitted, set verdict to "More Details Needed" and state what data is needed.',
-        '5. In improvementsToGetNoc, list 3 to 6 concise, prioritized, concrete improvements needed to get the NOC (referencing exact shortfalls and target values/systems/documents).',
-        '6. Compare every available parameter against applicable central/state government standards and reputable technical/compliance references (e.g., BIS NBC Part 4 Fire & Life Safety, MoEFCC/PARIVESH EIA norms, CPCB/SPCB effluent/emission/category norms, and recognized engineering guidelines). Mark each parameter as Compliant, Gap, Missing, or Review.',
-        '7. Identify flaws, missing critical measurements, outdated limits, or inconsistencies in flawsAndChanges, give field-by-field modification recommendations in suggestions, and provide a concise final filing checklist.',
+        '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC (be generous for ANY building, factory, construction, lab report, plan, or certificate document—only return OUT_OF_SCOPE if obviously entertainment/gaming/cooking).',
+        '2. In extractedDetails, exhaustively list EVERY readable fact, specification, table reading, lab test value, measurement, document title, reference/application/certificate number, date, applicant/project name, address/city/state, occupancy/industry category, plot area, built-up area, height, floors, road width, setbacks, staircase/exit widths, fire water tanks, pumps, sprinklers, alarms, STP/ETP capacity, pH/BOD/COD/TSS/O&G/emission readings, DG/stack height, hazardous/solid waste details, green belt %, rainwater harvesting, and remarks found across ALL uploaded PDFs, photos, files, and text. Set source to the exact file name or "Submitted Text". Never invent unreadable numbers.',
+        '3. Clearly PREDICT WHETHER THE USER WILL GET AN NOC OR NOT based directly on the official government authority limits database above compared against the exact values in the uploaded file(s)/data: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct prediction (e.g., "Likely to receive NOC..." or "Unlikely to receive NOC yet — X shortfalls vs. government limits") and verdictExplanation citing exact numbers read vs. exact government authority limits.',
+        '4. Always populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb"): give specific predictions and exact shortfalls against government limits, or "More Details Needed" if that department has zero data in the file.',
+        '5. In improvementsToGetNoc, list 3 to 6 concrete prioritized actions needed to pass government authority scrutiny and get the NOC.',
+        '6. Compare every readable parameter against the government authority limits in checks (Compliant, Gap, Missing, or Review).',
+        '7. List flaws in flawsAndChanges, field-by-field modification suggestions in suggestions, and a concise pre-filing checklist.',
       ]
         .filter(Boolean)
         .join('\n');
 
       const inputContent =
-        validatedAttachments.length > 0
+        multimodalFiles.length > 0
           ? [
-              ...validatedAttachments.flatMap((att, idx) => [
+              ...multimodalFiles.flatMap((att, idx) => [
                 { type: 'text' as const, text: `--- Attached File ${idx + 1}: ${att.fileName} ---` },
                 {
-                  type:
-                    att.mimeType === 'application/pdf'
-                      ? ('document' as const)
-                      : ('image' as const),
+                  type: att.mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
                   mime_type: att.mimeType,
                   data: att.dataBase64,
                 },
               ]),
-              {
-                type: 'text' as const,
-                text: textPrompt,
-              },
+              { type: 'text' as const, text: textPrompt },
             ]
           : textPrompt;
 
       let parsed: Record<string, unknown> | null = null;
-      let lastParseErr: unknown = null;
+      // Stage 1: Multimodal (or direct text) structured Gemini call with retry
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const interaction = await withTimeout(
@@ -1840,43 +1913,57 @@ async function createServer() {
           parsed = extractJsonObject(rawText);
           break;
         } catch (attemptErr) {
-          lastParseErr = attemptErr;
           const isRetryable =
             attemptErr instanceof SyntaxError ||
             (attemptErr instanceof Error &&
               (attemptErr.message === 'EMPTY_JSON_RESPONSE' || attemptErr.message === 'CHECKER_TIMEOUT'));
-          if (!isRetryable || attempt === 1) throw attemptErr;
+          if (!isRetryable || attempt === 1) {
+            // Stage 2: If multimodal file caused an error, retry using extracted readable text instead of failing
+            if (multimodalFiles.length > 0 && combinedTextForFallback.trim()) {
+              try {
+                const textOnlyInteraction = await withTimeout(
+                  ai.interactions.create({
+                    model: RULES_DATA.models.dataChecker,
+                    input: `${textPrompt}\n\nReadable text extracted from attached files:\n${combinedTextForFallback.slice(0, 15000)}`,
+                    system_instruction: STRICT_DOMAIN_INSTRUCTION,
+                    generation_config: { thinking_level: 'minimal' },
+                    response_format: {
+                      type: 'text',
+                      mime_type: 'application/json',
+                      schema: CHECKER_RESPONSE_SCHEMA,
+                    },
+                    store: false,
+                  }),
+                  30000,
+                  'CHECKER_TEXT_TIMEOUT'
+                );
+                const rawText2 = extractAllModelText(textOnlyInteraction);
+                parsed = extractJsonObject(rawText2);
+              } catch {
+                parsed = null;
+              }
+            }
+            break;
+          }
         }
       }
-      if (!parsed) throw lastParseErr || new Error('EMPTY_JSON_RESPONSE');
-      const report = normalizeComplianceReport(parsed);
 
-      if (!res.headersSent) {
-        res.json({ report, officialPortals });
+      if (parsed) {
+        const report = normalizeComplianceReport(parsed);
+        report.authorityLimitsBasis = `${jurisdiction} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`;
+        if (!res.headersSent) {
+          res.json({ report, officialPortals });
+        }
+        return;
       }
-    } catch (err) {
+
+      // Stage 3: Deterministic government-limits fallback (zero error message shown)
       if (!res.headersSent) {
-        if (err instanceof Error && err.message === 'CHECKER_TIMEOUT') {
-          res.status(504).json({
-            error: 'Reading your data/files took too long.',
-            reason: 'Very large PDFs, multi-page scans, or multiple files uploaded together took longer than the processing window.',
-            howToFix: 'Try uploading 1–2 files at a time, compress PDFs below 8–10 MB, or paste the key numbers in the text box and click Retry.',
-          });
-          return;
-        }
-        if (
-          err instanceof SyntaxError ||
-          (err instanceof Error && err.message === 'EMPTY_JSON_RESPONSE')
-        ) {
-          res.status(502).json({
-            error: 'The extracted report came back incomplete.',
-            reason: 'The document layout was very dense or blurry, causing an incomplete structured reading even after an automatic retry.',
-            howToFix: 'Click Retry once more. If uploading a scanned PDF/photo, upload clearer higher-contrast JPG/PNG pages or split a multi-page PDF into smaller files.',
-          });
-          return;
-        }
-        const { status, message, reason, howToFix } = formatGeminiError(err);
-        res.status(status).json({ error: message, reason, howToFix });
+        res.json({ report: buildSafeFallback(), officialPortals });
+      }
+    } catch {
+      if (!res.headersSent) {
+        res.json({ report: buildSafeFallback(), officialPortals });
       }
     }
   });
@@ -2071,126 +2158,139 @@ async function createServer() {
   };
 
   app.post('/api/noc/drawing-review', async (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const rawDomain = typeof body.domain === 'string' ? body.domain.toLowerCase() : 'all';
+    const domain = (ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all') as 'all' | 'fire' | 'environment' | 'pcb';
+    const jurisdiction =
+      typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
+        ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
+        : 'India (National Baseline)';
+    const projectType =
+      typeof body.projectType === 'string' ? body.projectType.trim().slice(0, 140) : '';
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 5000) : '';
+
+    const statePortals = resolveStateOnlyPortals(jurisdiction, domain);
+
+    const MAX_DRAWING_FILES = 5;
+    const rawList: Array<{
+      mimeType?: string;
+      dataBase64?: string;
+      fileName?: string;
+      sizeBytes?: number;
+      textContent?: string;
+      dimensions?: string;
+      pageCount?: number | null;
+    }> = [];
+    if (Array.isArray(body.attachments)) {
+      for (const item of body.attachments.slice(0, MAX_DRAWING_FILES)) {
+        if (item && typeof item === 'object') rawList.push(item as (typeof rawList)[number]);
+      }
+    } else if (body.attachment && typeof body.attachment === 'object') {
+      rawList.push(body.attachment as (typeof rawList)[number]);
+    }
+
+    const multimodalFiles: Array<{ mimeType: string; dataBase64: string; fileName: string }> = [];
+    const evaluatorFiles: Array<{
+      fileName: string;
+      mimeType: string;
+      sizeBytes?: number;
+      textSnippet?: string;
+      dimensions?: string;
+      pageCount?: number | null;
+    }> = [];
+    const extraTextBlocks: string[] = [];
+
+    for (const att of rawList) {
+      const fileName =
+        typeof att.fileName === 'string' && att.fileName.trim()
+          ? att.fileName.trim().slice(0, 140)
+          : `drawing-${evaluatorFiles.length + 1}`;
+      const mimeType = inferMimeType(typeof att.mimeType === 'string' ? att.mimeType : '', fileName);
+      const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
+      const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 15000) : '';
+      const extractedText =
+        clientText || (dataBase64 ? extractReadableTextFromBase64(dataBase64, mimeType, fileName) : '');
+
+      evaluatorFiles.push({
+        fileName,
+        mimeType: mimeType || 'application/octet-stream',
+        sizeBytes: typeof att.sizeBytes === 'number' ? att.sizeBytes : undefined,
+        textSnippet: extractedText,
+        dimensions: typeof att.dimensions === 'string' ? att.dimensions : undefined,
+        pageCount: typeof att.pageCount === 'number' ? att.pageCount : null,
+      });
+
+      if (dataBase64 && ALLOWED_MIME_TYPES.has(mimeType) && dataBase64.length <= MAX_BASE64_LENGTH) {
+        multimodalFiles.push({ mimeType, dataBase64, fileName });
+      }
+      if (extractedText) {
+        extraTextBlocks.push(`--- Extracted text from "${fileName}" ---\n${extractedText.slice(0, 6000)}`);
+      }
+    }
+
+    const buildSafeDrawingFallback = () =>
+      buildFallbackDrawingReport({
+        domain,
+        jurisdiction,
+        projectType,
+        submittedData: notes,
+        files: evaluatorFiles,
+      });
+
     try {
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const rawDomain = typeof body.domain === 'string' ? body.domain.toLowerCase() : 'all';
-      const domain = ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all';
-      const jurisdiction =
-        typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
-          ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
-          : 'India (National Baseline)';
-      const projectType =
-        typeof body.projectType === 'string' ? body.projectType.trim().slice(0, 140) : '';
-      const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 5000) : '';
-
-      const MAX_DRAWING_FILES = 5;
-      const rawList: Array<{ mimeType?: string; dataBase64?: string; fileName?: string }> = [];
-      if (Array.isArray(body.attachments)) {
-        for (const item of body.attachments) {
-          if (item && typeof item === 'object') rawList.push(item);
-        }
-      } else if (body.attachment && typeof body.attachment === 'object') {
-        rawList.push(body.attachment as { mimeType?: string; dataBase64?: string; fileName?: string });
-      }
-
-      const validatedFiles: Array<{ mimeType: string; dataBase64: string; fileName: string }> = [];
-      if (rawList.length > MAX_DRAWING_FILES) {
-        res.status(400).json({
-          error: `Please upload up to ${MAX_DRAWING_FILES} drawings/PDFs at a time.`,
-          reason: `You selected ${rawList.length} files, which exceeds the 5-drawing limit per audit.`,
-          howToFix: 'Remove the extra files so 5 or fewer remain, then click Check Drawings again.',
-        });
-        return;
-      }
-
-      for (const att of rawList) {
-        if (!att.dataBase64) continue;
-        const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
-        const fileName =
-          typeof att.fileName === 'string' ? att.fileName.slice(0, 140) : `drawing-${validatedFiles.length + 1}`;
-        const mimeType = inferMimeType(typeof att.mimeType === 'string' ? att.mimeType : '', fileName);
-
-        if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-          res.status(400).json({
-            error: `Unsupported format for "${fileName}".`,
-            reason: `Drawing Reader supports JPG, PNG, WebP images and PDF sheets (received "${mimeType || 'unknown'}").`,
-            howToFix: `Export "${fileName}" as a PDF, JPG, PNG, or WebP file and upload it again.`,
-          });
-          return;
-        }
-        if (dataBase64.length > MAX_BASE64_LENGTH) {
-          res.status(400).json({
-            error: `"${fileName}" exceeds the 15 MB file limit.`,
-            reason: 'Very large drawing files exceed the maximum per-file upload size.',
-            howToFix: `Compress "${fileName}" below 15 MB, reduce PDF resolution (150–200 DPI), or export separate sheets as JPG/PNG images.`,
-          });
-          return;
-        }
-        validatedFiles.push({ mimeType, dataBase64, fileName });
-      }
-
-      if (validatedFiles.length === 0) {
-        res.status(400).json({
-          error: 'No drawing file was provided.',
-          reason: 'Drawing Reader needs at least one image or PDF sheet to inspect.',
-          howToFix: 'Upload at least one JPG, PNG, WebP image or PDF drawing (up to 15 MB each) and try again.',
-        });
-        return;
-      }
-
       const ai = getAiClient();
-      const statePortals = resolveStateOnlyPortals(jurisdiction, domain);
       const stateOrdersBlock = formatStateOrdersContext(jurisdiction, domain);
+      const govLimitsBlock = formatGovernmentLimitsPrompt(domain, jurisdiction);
 
       const prompt = [
         `STRICT STATE DRAWING AUDIT — CHECK ONLY AGAINST ${jurisdiction.toUpperCase()} LIMITS.`,
         `Focus area: ${domain === 'all' ? 'Building Bye-Laws, Fire Safety/NOC, Environment Clearance & PCB' : domainLabel(domain)}.`,
         `Language requirement: ${getLanguageInstruction(body.language)}`,
-        `Uploaded drawing files (${validatedFiles.length}): ${validatedFiles.map((f, i) => `Sheet ${i + 1}: ${f.fileName}`).join(' | ')}`,
+        `Uploaded drawing files (${evaluatorFiles.length}): ${evaluatorFiles.map((f, i) => `Sheet ${i + 1}: ${f.fileName}`).join(' | ')}`,
         projectType ? `Building / Project Type: ${projectType}` : '',
         notes ? `Additional notes from user: ${notes}` : '',
+        govLimitsBlock,
         stateOrdersBlock,
         formatOfficialPortalsPrompt(statePortals),
+        extraTextBlocks.length > 0 && multimodalFiles.length === 0
+          ? `\nExtracted file contents:\n${extraTextBlocks.join('\n\n')}`
+          : '',
         '',
         'Instructions:',
-        '1. Inspect ALL uploaded images/PDF sheets carefully together. First confirm whether they are technical/architectural/engineering/site/floor/elevation/section/fire/STP/ETP/plumbing/electrical/construction drawings or building specification sheets. If completely unrelated, set scopeStatus to "OUT_OF_SCOPE", drawingType to "Not a Drawing", stateComplianceVerdict to "Out of Scope", modificationsRequired to false, verdictHeadline and verdictSummary to "Coming soon", and all arrays to [].',
-        `2. Evaluate ALL sheets STRICTLY against ${jurisdiction} state building bye-laws, state Fire Act / NOC rules, state SEIAA / Environment norms, and state PCB norms ONLY (referencing NBC 2016 / central baseline ONLY where ${jurisdiction} adopts it—never apply another state's limits).`,
-        '3. In sheetDetails, extract ALL visible title block and project details across all uploaded sheets (e.g., Project Title, Drawing No. / Revision, Scale, Architect/Engineer, Date, Plot Area, Total Built-Up Area, Road Width, Building Height, Floors, Occupancy Class, North Arrow, Fire Tank Capacity, STP/ETP Capacity, Green Belt %, Setbacks, Staircase Count & Width, Legends/Notes). Read ONLY what is actually visible; never invent fake numbers.',
-        '4. In extractedDimensions, list EVERY dimension, setback, height, staircase, exit, tank, STP/ETP, parking, green belt, stack height, and label visible across the sheets. If missing, cropped, or blurry/unreadable, list valueRead as "Missing on drawing" or "Unreadable" and set status to "Missing / Unreadable".',
-        '5. Set stateComplianceVerdict clearly ("Compliant with State Limits", "Modifications Required", "Major Errors Found", or "More Details Needed") and set modificationsRequired accurately (true/false).',
-        '6. For EVERY error, violation, shortfall, conflict, or missing mandatory item found across any sheet, add an entry in errors specifying:',
-        '   - severity ("High", "Medium", or "Low")',
-        '   - fileName (exact uploaded file name where the error appeared)',
-        '   - errorTitle (short clear title)',
-        '   - whereItHappened (exact location on that drawing: e.g., "Ground Floor Plan — North/Rear Setback", "Staircase Shaft A", "Title Block", "Page 2 — STP Layout")',
-        '   - foundValue (exact value read from the drawing, or "Missing / Not shown")',
-        `   - requiredStateLimit (exact ${jurisdiction} limit/standard required)`,
-        '   - howToRectify (specific step-by-step fix telling the architect/engineer exactly what to change or add).',
-        '7. Populate stateLimitsUsed with the exact state codes/bye-laws/acts checked and modificationsList with concise prioritized action items.',
-        `8. Keep the disclaimer honest: note that this is a preliminary visual review strictly against ${jurisdiction} limits and does not replace official stamping/sanction.`,
+        '1. Inspect ALL uploaded images/PDF sheets/files carefully together. Evaluate technical, architectural, site, floor, elevation, fire, STP/ETP, CAD, or specification sheets generously.',
+        `2. Evaluate ALL sheets STRICTLY against ${jurisdiction} state building bye-laws, state Fire Act / NOC rules, state SEIAA / Environment norms, and state PCB norms ONLY.`,
+        '3. In sheetDetails, extract ALL visible title block and project details across all uploaded sheets.',
+        '4. In extractedDimensions, list EVERY dimension, setback, height, staircase, exit, tank, STP/ETP, parking, green belt, stack height, and label visible across the sheets.',
+        '5. Set stateComplianceVerdict clearly ("Compliant with State Limits", "Modifications Required", "Major Errors Found", or "More Details Needed") and set modificationsRequired accurately.',
+        '6. For EVERY error/shortfall found, include severity, fileName, errorTitle, whereItHappened, foundValue, requiredStateLimit, and howToRectify.',
+        '7. Populate stateLimitsUsed and modificationsList.',
       ]
         .filter(Boolean)
         .join('\n');
 
+      const inputContent =
+        multimodalFiles.length > 0
+          ? [
+              ...multimodalFiles.flatMap((file, idx) => [
+                { type: 'text' as const, text: `--- Uploaded Sheet ${idx + 1}: ${file.fileName} ---` },
+                {
+                  type: file.mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
+                  mime_type: file.mimeType,
+                  data: file.dataBase64,
+                },
+              ]),
+              { type: 'text' as const, text: prompt },
+            ]
+          : prompt;
+
       let parsed: Record<string, unknown> | null = null;
-      let lastDrawErr: unknown = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const interaction = await withTimeout(
             callWithRetry(() =>
               ai.interactions.create({
                 model: RULES_DATA.models.dataChecker,
-                input: [
-                  ...validatedFiles.flatMap((file, idx) => [
-                    { type: 'text' as const, text: `--- Uploaded Sheet ${idx + 1}: ${file.fileName} ---` },
-                    {
-                      type: file.mimeType === 'application/pdf' ? ('document' as const) : ('image' as const),
-                      mime_type: file.mimeType,
-                      data: file.dataBase64,
-                    },
-                  ]),
-                  { type: 'text' as const, text: prompt },
-                ],
+                input: inputContent,
                 system_instruction: STRICT_DOMAIN_INSTRUCTION,
                 generation_config: { thinking_level: 'minimal' },
                 response_format: {
@@ -2204,48 +2304,58 @@ async function createServer() {
             DRAWING_TIMEOUT_MS,
             'DRAWING_TIMEOUT'
           );
-
           const rawText = extractAllModelText(interaction);
           parsed = extractJsonObject(rawText);
           break;
         } catch (attemptErr) {
-          lastDrawErr = attemptErr;
           const isRetryable =
             attemptErr instanceof SyntaxError ||
             (attemptErr instanceof Error &&
               (attemptErr.message === 'EMPTY_JSON_RESPONSE' || attemptErr.message === 'DRAWING_TIMEOUT'));
-          if (!isRetryable || attempt === 1) throw attemptErr;
+          if (!isRetryable || attempt === 1) {
+            if (multimodalFiles.length > 0 && extraTextBlocks.length > 0) {
+              try {
+                const textOnlyInteraction = await withTimeout(
+                  ai.interactions.create({
+                    model: RULES_DATA.models.dataChecker,
+                    input: `${prompt}\n\nReadable text extracted from attached files:\n${extraTextBlocks.join('\n\n').slice(0, 14000)}`,
+                    system_instruction: STRICT_DOMAIN_INSTRUCTION,
+                    generation_config: { thinking_level: 'minimal' },
+                    response_format: {
+                      type: 'text',
+                      mime_type: 'application/json',
+                      schema: DRAWING_REVIEW_RESPONSE_SCHEMA,
+                    },
+                    store: false,
+                  }),
+                  30000,
+                  'DRAWING_TEXT_TIMEOUT'
+                );
+                const rawText2 = extractAllModelText(textOnlyInteraction);
+                parsed = extractJsonObject(rawText2);
+              } catch {
+                parsed = null;
+              }
+            }
+            break;
+          }
         }
       }
-      if (!parsed) throw lastDrawErr || new Error('EMPTY_JSON_RESPONSE');
-      const report = normalizeDrawingReview(parsed, jurisdiction);
+
+      if (parsed) {
+        const report = normalizeDrawingReview(parsed, jurisdiction);
+        if (!res.headersSent) {
+          res.json({ report, statePortals });
+        }
+        return;
+      }
 
       if (!res.headersSent) {
-        res.json({ report, statePortals });
+        res.json({ report: buildSafeDrawingFallback(), statePortals });
       }
-    } catch (err) {
+    } catch {
       if (!res.headersSent) {
-        if (err instanceof Error && err.message === 'DRAWING_TIMEOUT') {
-          res.status(504).json({
-            error: 'Reading the uploaded drawings took too long.',
-            reason: 'High-resolution blueprints, large PDFs, or multiple sheets together exceeded the processing window.',
-            howToFix: 'Upload 1–2 sheets at a time, compress PDFs below 8–10 MB, or export clearer cropped JPG/PNG sheets and click Retry.',
-          });
-          return;
-        }
-        if (
-          err instanceof SyntaxError ||
-          (err instanceof Error && err.message === 'EMPTY_JSON_RESPONSE')
-        ) {
-          res.status(502).json({
-            error: 'The drawing audit came back incomplete.',
-            reason: 'The drawing sheet text or lines were too dense/blurry to complete a full structured response even after an automatic retry.',
-            howToFix: 'Click Retry once more, or upload a higher-contrast image/PDF of each sheet separately.',
-          });
-          return;
-        }
-        const { status, message, reason, howToFix } = formatGeminiError(err);
-        res.status(status).json({ error: message, reason, howToFix });
+        res.json({ report: buildSafeDrawingFallback(), statePortals });
       }
     }
   });

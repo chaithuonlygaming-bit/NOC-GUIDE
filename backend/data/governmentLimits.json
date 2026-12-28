@@ -1,0 +1,177 @@
+{
+  "version": "2026.1",
+  "description": "Official Indian Central/Baseline Government Authority Limits for Fire Safety NOC, Environment Clearance, and Pollution Control Board (PCB) NOC preliminary compliance prediction.",
+  "departments": {
+    "fire": {
+      "authority": "State Fire & Emergency Services / BIS NBC 2016 Part 4",
+      "limits": [
+        {
+          "id": "fire-height-threshold",
+          "parameter": "High-Rise Building Threshold",
+          "limitText": ">= 15 m building height triggers mandatory Fire NOC & high-rise fire protection systems",
+          "reference": "NBC 2016 Part 4, Clause 2.31 / State Fire Acts"
+        },
+        {
+          "id": "fire-driveway-setback",
+          "parameter": "Open Setback / Fire Tender Driveway",
+          "limitText": "Minimum 6.0 m unobstructed motorable driveway/setback around high-rise buildings (>= 15 m) with 9.0 m turning radius",
+          "reference": "NBC 2016 Part 4, Clause 4.6"
+        },
+        {
+          "id": "fire-staircase-count",
+          "parameter": "Minimum Number of Staircases",
+          "limitText": "Minimum 2 enclosed staircases for buildings >= 15 m height, assembly/institutional occupancies, or floor area > 500 sq.m",
+          "reference": "NBC 2016 Part 4, Clause 4.4.2"
+        },
+        {
+          "id": "fire-staircase-width",
+          "parameter": "Minimum Staircase Width",
+          "limitText": "Residential (A-2): 1.25 m (high-rise >=1.5 m); Commercial/Business/Mercantile: 1.5 m; Institutional/Hospital: 2.0 m; Assembly: 2.0 m",
+          "reference": "NBC 2016 Part 4, Table 3 / Clause 4.4.2.4"
+        },
+        {
+          "id": "fire-ug-tank",
+          "parameter": "Underground Static Fire Water Tank",
+          "limitText": "Typical 50,000 L to 2,00,000 L depending on occupancy & height (e.g., 1,00,000 L standard for mid/high-rise commercial >=15 m)",
+          "reference": "NBC 2016 Part 4, Table 7"
+        },
+        {
+          "id": "fire-terrace-tank",
+          "parameter": "Overhead Terrace Fire Tank",
+          "limitText": "Minimum 10,000 L to 25,000 L dedicated terrace tank connected to down-comer/wet riser",
+          "reference": "NBC 2016 Part 4, Table 7"
+        },
+        {
+          "id": "fire-sprinklers",
+          "parameter": "Automatic Sprinkler System",
+          "limitText": "Mandatory for basements > 200 sq.m, high-rise commercial/business >= 15 m, and institutional/hazardous buildings",
+          "reference": "NBC 2016 Part 4, Table 7 / IS 15105"
+        },
+        {
+          "id": "fire-pumps",
+          "parameter": "Fire Pumps & Standby Diesel Pump",
+          "limitText": "1 electric main pump + 1 standby diesel engine pump (same capacity, e.g. 2,280 LPM for standard high-rise) + 1 jockey pump (180 LPM)",
+          "reference": "NBC 2016 Part 4, Table 7 / IS 12469"
+        },
+        {
+          "id": "fire-alarm",
+          "parameter": "Detection, Alarm & Exit Signage",
+          "limitText": "Smoke/heat detectors, manual call points (MCP), PA system, illuminated exit signs, and portable extinguishers per IS 2190",
+          "reference": "NBC 2016 Part 4 / IS 2189 / IS 2190"
+        }
+      ]
+    },
+    "environment": {
+      "authority": "MoEFCC / SEIAA / PARIVESH (EPA 1986 & EIA Notification 2006)",
+      "limits": [
+        {
+          "id": "env-ec-threshold",
+          "parameter": "Prior Environment Clearance Threshold (8a/8b)",
+          "limitText": "Built-up area >= 20,000 sq.m requires prior EC (Item 8a, Category B2); >= 1,50,000 sq.m or >= 50 ha requires Township EC (Item 8b)",
+          "reference": "EIA Notification 2006 (as amended)"
+        },
+        {
+          "id": "env-greenbelt",
+          "parameter": "Green Belt / Landscape Area",
+          "limitText": "Minimum 15%–20% of plot area for urban/building projects; typically 33% of plot area for industrial projects",
+          "reference": "MoEFCC EC Conditions / State Bye-Laws"
+        },
+        {
+          "id": "env-stp",
+          "parameter": "Sewage Treatment Plant (STP) Capacity",
+          "limitText": "STP capacity >= 80%–100% of estimated sewage generation (approx. 80% of domestic fresh water demand) with treated water reuse",
+          "reference": "MoEFCC / CPCB Building EC Guidelines"
+        },
+        {
+          "id": "env-rwh",
+          "parameter": "Rainwater Harvesting (RWH)",
+          "limitText": "Mandatory rooftop/stormwater recharge pits or storage tanks sized to peak rainfall runoff (typically 1 pit per 300–500 sq.m roof/plot)",
+          "reference": "MoEFCC / Model Building Bye-Laws 2016"
+        },
+        {
+          "id": "env-swm",
+          "parameter": "Solid Waste Management & OWC",
+          "limitText": "Source segregation (wet/dry/e-waste) + on-site Organic Waste Converter (OWC) for bulk waste generators (> 100 kg/day)",
+          "reference": "Solid Waste Management Rules, 2016"
+        },
+        {
+          "id": "env-energy",
+          "parameter": "Solar / Energy Conservation",
+          "limitText": "Solar water heating / rooftop PV (commonly 5%–10% of connected load or building bye-law mandate) + LED lighting / ECBC compliance",
+          "reference": "ECBC / MoEFCC EC Standard Conditions"
+        }
+      ]
+    },
+    "pcb": {
+      "authority": "CPCB / State Pollution Control Board (Water Act 1974 & Air Act 1981)",
+      "limits": [
+        {
+          "id": "pcb-ph",
+          "parameter": "Effluent pH",
+          "limitText": "5.5 to 9.0 (inland surface water / public sewer / land irrigation)",
+          "reference": "EPA 1986 Schedule VI (General Standards)"
+        },
+        {
+          "id": "pcb-bod",
+          "parameter": "BOD (3 days at 27°C)",
+          "limitText": "<= 30 mg/L (inland surface water); <= 100 mg/L (land for irrigation); <= 350 mg/L (public sewer)",
+          "reference": "EPA 1986 Schedule VI / CPCB"
+        },
+        {
+          "id": "pcb-cod",
+          "parameter": "Chemical Oxygen Demand (COD)",
+          "limitText": "<= 250 mg/L (inland surface water discharge)",
+          "reference": "EPA 1986 Schedule VI / CPCB"
+        },
+        {
+          "id": "pcb-tss",
+          "parameter": "Total Suspended Solids (TSS)",
+          "limitText": "<= 100 mg/L (inland surface water); <= 200 mg/L (land for irrigation); <= 600 mg/L (public sewer)",
+          "reference": "EPA 1986 Schedule VI / CPCB"
+        },
+        {
+          "id": "pcb-og",
+          "parameter": "Oil & Grease",
+          "limitText": "<= 10 mg/L (inland surface water & irrigation); <= 20 mg/L (public sewer)",
+          "reference": "EPA 1986 Schedule VI / CPCB"
+        },
+        {
+          "id": "pcb-etp-zld",
+          "parameter": "ETP / Zero Liquid Discharge (ZLD)",
+          "limitText": "ETP capacity must be >= 100% of daily process wastewater (with 15–20% peak buffer); ZLD required for high-pollution Red industries like electroplating/dyeing",
+          "reference": "CPCB / SPCB CTE & CTO Guidelines"
+        },
+        {
+          "id": "pcb-dg-stack",
+          "parameter": "DG Set Stack Height",
+          "limitText": "H = h + 0.2 × sqrt(kVA) meters, where h is height of building roof in meters",
+          "reference": "EPA 1986 / CPCB DG Set Norms"
+        },
+        {
+          "id": "pcb-dg-acoustic",
+          "parameter": "DG Set Acoustic Enclosure & Noise",
+          "limitText": "Mandatory acoustic enclosure achieving >= 25 dB(A) insertion loss or <= 75 dB(A) at 1 m distance",
+          "reference": "Noise Pollution Rules, 2000 / CPCB"
+        },
+        {
+          "id": "pcb-hazwaste",
+          "parameter": "Hazardous Waste Storage & Disposal",
+          "limitText": "Covered impervious shed with bunding/secondary containment, labeling, Form 3/4 records, and authorized TSDF/recycler manifest (never open drums)",
+          "reference": "Hazardous & Other Wastes Rules, 2016"
+        },
+        {
+          "id": "pcb-noise",
+          "parameter": "Ambient Noise Limits (Day / Night)",
+          "limitText": "Industrial: 75/70 dB(A); Commercial: 65/55 dB(A); Residential: 55/45 dB(A); Silence: 50/40 dB(A)",
+          "reference": "Noise Pollution (Regulation & Control) Rules, 2000"
+        },
+        {
+          "id": "pcb-cte-cto",
+          "parameter": "Industry Category & CTE/CTO",
+          "limitText": "Red/Orange/Green industries require CTE before construction and CTO before operation; White category needs intimation only",
+          "reference": "CPCB Modified Categorization / Water & Air Acts"
+        }
+      ]
+    }
+  }
+}

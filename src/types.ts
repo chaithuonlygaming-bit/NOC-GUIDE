@@ -13,7 +13,6 @@ export type BackgroundKind = 'wallpaper' | 'gradient' | 'solid' | 'custom';
 export type ActiveTab =
   | 'agent'
   | 'checker'
-  | 'status'
   | 'drawings'
   | 'portals'
   | 'orders'
@@ -298,107 +297,4 @@ export interface SavedPreset {
   name: string;
   savedAt: string;
   config: ThemeConfig;
-}
-
-export type FileStatusStage =
-  | 'Application Submitted'
-  | 'Document Scrutiny'
-  | 'Site Inspection'
-  | 'Committee / Technical Review'
-  | 'Clarification Requested'
-  | 'NOC Approved'
-  | 'Rejected / Resubmit';
-
-export type NocApplicationType = 'provisional' | 'final';
-
-export interface FileDeskStep {
-  desk: string;
-  roleTitle: string;
-  typicalDays: string;
-  action: string;
-}
-
-export interface NocStatusRow {
-  slNo: number;
-  acknowledgementNo: string;
-  ownerName: string;
-  buildingName: string;
-  submissionDate: string;
-  appliedFor: string;
-  applicationStatus: string;
-  paymentStatus: string;
-  autoScrutinyPayment: string;
-  amountToBePaid: string;
-  amountPaid: string;
-  inspectorRemarks: string;
-  applicantResponse: string;
-  certificateStatus: string;
-  paymentReceiptStatus: string;
-  documentsStatus: string;
-}
-
-export interface TrackedNocFile {
-  id: string;
-  fileNo: string;
-  department: 'fire' | 'environment' | 'pcb';
-  nocType?: NocApplicationType;
-  state: string;
-  projectName: string;
-  ownerName?: string;
-  buildingName?: string;
-  paymentStatus?: string;
-  autoScrutinyPayment?: string;
-  amountToBePaid?: string;
-  amountPaid?: string;
-  inspectorRemarks?: string;
-  applicantResponse?: string;
-  currentStage: FileStatusStage;
-  currentHolder?: string;
-  appliedDate: string;
-  notes: string;
-  updatedAt: string;
-}
-
-export interface FileStatusDepartmentGuidance {
-  department: 'fire' | 'environment' | 'pcb';
-  title: string;
-  nocTypeLabel: string;
-  authorityName: string;
-  portalUrl: string;
-  secondaryPortalUrl?: string;
-  secondaryPortalLabel?: string;
-  fileNoPatternHint: string;
-  matchedInput: boolean;
-  typicalTimeline: string;
-  officerChain: FileDeskStep[];
-  stages: Array<{ title: string; detail: string }>;
-  verificationSteps: string[];
-  documentsToKeepReady: string[];
-}
-
-export interface FileStatusLookupResult {
-  fileNo: string;
-  jurisdiction: string;
-  domain: NocDomain;
-  nocType: NocApplicationType;
-  lookupStatus: 'Public Record Found' | 'Portal Verification Required';
-  statusHeadline: string;
-  statusSummary: string;
-  verifiedHolder?: string | null;
-  verifiedStatus?: string | null;
-  verifiedActionPending?: string | null;
-  verifiedLastUpdated?: string | null;
-  currentLocation?: string;
-  authorizerName?: string;
-  portalAccessNote?: string;
-  statusRow?: NocStatusRow;
-  recordDetails: Array<{ label: string; value: string }>;
-  searchSources: GroundedSource[];
-  checkedPortals: string[];
-  searchedAt: string;
-  detectedDepartment: 'fire' | 'environment' | 'pcb' | null;
-  detectedReason: string | null;
-  note: string;
-  guidance: FileStatusDepartmentGuidance[];
-  officialPortals: OfficialPortalRef[];
 }

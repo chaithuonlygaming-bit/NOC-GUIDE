@@ -388,6 +388,8 @@ export interface FileStatusLookupResult {
   verifiedStatus?: string | null;
   verifiedActionPending?: string | null;
   verifiedLastUpdated?: string | null;
+  currentLocation?: string;
+  authorizerName?: string;
   portalAccessNote?: string;
   statusRow?: NocStatusRow;
   recordDetails: Array<{ label: string; value: string }>;

@@ -2257,6 +2257,19 @@ async function createServer() {
       documentsStatus: pickDetail(/document/i),
     };
 
+    const authorityDisplay =
+      guidance[0]?.authorityName ||
+      `${jurisdiction} ${domain === 'all' ? 'Fire / Environment / PCB' : domain.toUpperCase()}`;
+
+    const currentLocation =
+      verifiedStatus || verifiedHolder
+        ? [verifiedStatus, verifiedHolder].filter(Boolean).join(' — ')
+        : `Not publicly readable (${authorityDisplay} requires applicant login/CAPTCHA to view live location of "${fileNo}").`;
+
+    const authorizerName =
+      verifiedHolder ||
+      `Not publicly exposed (behind login on ${authorityDisplay})`;
+
     res.status(200).json({
       fileNo,
       jurisdiction,
@@ -2269,6 +2282,8 @@ async function createServer() {
       verifiedStatus,
       verifiedActionPending,
       verifiedLastUpdated,
+      currentLocation,
+      authorizerName,
       portalAccessNote,
       statusRow,
       recordDetails,
@@ -2280,7 +2295,7 @@ async function createServer() {
       note:
         lookupStatus === 'Public Record Found'
           ? `Showing published public record details for ${fileNo}.`
-          : `Live private dashboard fields require login on the concerned ${jurisdiction} authority portal. You can update and save your application row directly inside this box.`,
+          : `Live private dashboard fields require login on ${authorityDisplay}.`,
       guidance,
       officialPortals,
     });

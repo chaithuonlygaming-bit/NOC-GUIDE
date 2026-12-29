@@ -36,7 +36,6 @@ const StatePortalsView = lazy(() =>
 const GovtOrdersView = lazy(() =>
   import('./components/GovtOrdersView').then((m) => ({ default: m.GovtOrdersView }))
 );
-import { INDIA_STATES } from './data/states';
 import {
   ActiveTab,
   LanguageCode,
@@ -79,7 +78,7 @@ export default function App() {
   const [notes, setNotes] = useState<string>(() => loadNotes());
   const [savedPresets, setSavedPresets] = useState<SavedPreset[]>(() => loadSavedPresets());
   const [savedReports, setSavedReports] = useState<SavedReportEntry[]>(() => loadSavedReports());
-  const [selectedState, setSelectedState] = useState<string>(INDIA_STATES[0]);
+  const [selectedState, setSelectedState] = useState<string>('Telangana');
   const [language, setLanguage] = useState<LanguageCode>('en');
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [checkerDomain, setCheckerDomain] = useState<NocDomain>('all');

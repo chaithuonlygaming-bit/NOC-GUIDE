@@ -22,7 +22,7 @@
     "liveSearchAttemptTimeoutMs": 10000,
     "searchTimeoutMs": 12000,
     "updatesTimeoutMs": 18000,
-    "checkerTimeoutMs": 45000,
+    "checkerTimeoutMs": 12000,
     "drawingTimeoutMs": 60000
   },
   "models": {

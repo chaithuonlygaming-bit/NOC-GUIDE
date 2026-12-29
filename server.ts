@@ -453,10 +453,11 @@ function extractAllModelText(interaction: unknown): string {
 
 function resolveOfficialPortals(jurisdiction: string, domain: string): OfficialPortalRef[] {
   const key = jurisdiction.trim().toLowerCase();
-  const stateMatches = PORTALS_DATA.statePortals[key] ?? [];
-  const combined = [...stateMatches, ...PORTALS_DATA.centralPortals];
+  const isNational = !key || key === 'india (national baseline)';
+  const stateMatches = isNational ? [] : (PORTALS_DATA.statePortals[key] ?? []);
+  const sourcePool = stateMatches.length > 0 ? stateMatches : PORTALS_DATA.centralPortals;
   const filtered =
-    domain === 'all' ? combined : combined.filter((p) => p.department === domain);
+    domain === 'all' ? sourcePool : sourcePool.filter((p) => p.department === domain);
 
   const seenUrls = new Set<string>();
   const deduped: OfficialPortalRef[] = [];
@@ -1175,7 +1176,7 @@ async function createServer() {
     const jurisdiction =
       typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
         ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
-        : 'India (National Baseline)';
+        : 'Telangana';
     const language = typeof body.language === 'string' ? body.language.toLowerCase() : 'en';
     const useWebSearch = Boolean(body.useWebSearch);
 
@@ -1209,7 +1210,7 @@ async function createServer() {
 
   // Expose resolved official Central & State Board portals for any jurisdiction/domain
   app.get('/api/noc/official-portals', (req: Request, res: Response) => {
-    const rawState = typeof req.query.state === 'string' ? req.query.state.slice(0, MAX_JURISDICTION_LENGTH) : 'India (National Baseline)';
+    const rawState = typeof req.query.state === 'string' && req.query.state.trim() ? req.query.state.slice(0, MAX_JURISDICTION_LENGTH) : 'Telangana';
     const rawDomain = typeof req.query.domain === 'string' ? req.query.domain.toLowerCase() : 'all';
     const domain = ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all';
     res.json({ portals: resolveOfficialPortals(rawState, domain) });
@@ -1680,7 +1681,7 @@ async function createServer() {
       const jurisdiction =
         typeof rawBody.jurisdiction === 'string' && rawBody.jurisdiction.trim()
           ? rawBody.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
-          : 'India (National Baseline)';
+          : 'Telangana';
       const language = typeof rawBody.language === 'string' ? rawBody.language.toLowerCase() : 'en';
       const forceRefresh =
         rawBody.forceRefresh === true || rawBody.forceRefresh === 'true' || rawBody.forceRefresh === '1';
@@ -1886,7 +1887,7 @@ async function createServer() {
     const jurisdiction =
       typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
         ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
-        : 'India (National Baseline)';
+        : 'Telangana';
     const projectName =
       typeof body.projectName === 'string' ? body.projectName.trim().slice(0, 140) : '';
     const projectType =
@@ -1955,6 +1956,15 @@ async function createServer() {
     }
 
     const combinedTextForFallback = [submittedData, ...extraTextBlocks].filter(Boolean).join('\n\n');
+    const boardBasisLabel =
+      domain === 'fire'
+        ? `${jurisdiction} Fire & Emergency Services`
+        : domain === 'environment'
+          ? `SEIAA ${jurisdiction} (Environment Clearance)`
+          : domain === 'pcb'
+            ? `${jurisdiction} Pollution Control Board (PCB)`
+            : `${jurisdiction} Fire Services · SEIAA ${jurisdiction} · ${jurisdiction} PCB`;
+
     const buildSafeFallback = () => {
       const report = buildFallbackComplianceReport({
         domain,
@@ -1964,7 +1974,7 @@ async function createServer() {
         submittedData,
         files: evaluatorFiles,
       });
-      report.authorityLimitsBasis = `${jurisdiction} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`;
+      report.authorityLimitsBasis = boardBasisLabel;
       return report;
     };
 
@@ -1972,9 +1982,15 @@ async function createServer() {
       const ai = getAiClient();
       const govLimitsBlock = formatGovernmentLimitsPrompt(domain, jurisdiction);
 
+      const strictDeptRule =
+        domain === 'all'
+          ? `4. Populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb") strictly referencing ${jurisdiction} state authority limits and actual values read in the file(s).`
+          : `4. STRICT BOARD FILTER: Populate departmentVerdicts ONLY for "${domain}" (single entry array). Do NOT include verdicts, checks, flaws, or improvements for unselected departments.`;
+
       const textPrompt = [
-        `Target NOC Domain: ${domainLabel(domain)}.`,
-        `Jurisdiction: ${jurisdiction}.`,
+        `STRICT SCOPE: Return data, verdicts, checks, flaws, and improvements ONLY for ${jurisdiction} state and ONLY for ${domainLabel(domain)}. Do NOT include other states or unselected boards/departments.`,
+        `Target NOC Control Board: ${domainLabel(domain)}.`,
+        `Selected State: ${jurisdiction}.`,
         `Language requirement: ${getLanguageInstruction(body.language)}`,
         govLimitsBlock,
         '',
@@ -1991,14 +2007,15 @@ async function createServer() {
           ? `\nExtracted File Contents (from all attached files):\n${extraTextBlocks.join('\n\n').slice(0, 18000)}`
           : '',
         '',
-        'Tasks:',
-        '1. Confirm the submitted data relates to Fire Safety/NOC, Environment Clearance, or Pollution Control Board (PCB) NOC (be generous for ANY building, factory, construction, lab report, plan, or certificate document—only return OUT_OF_SCOPE if obviously entertainment/gaming/cooking).',
-        '2. In extractedDetails, exhaustively list EVERY readable fact, specification, table reading, lab test value, measurement, document title, reference/application/certificate number, date, applicant/project name, address/city/state, occupancy/industry category, plot area, built-up area, height, floors, road width, setbacks, staircase/exit widths, fire water tanks, pumps, sprinklers, alarms, STP/ETP capacity, pH/BOD/COD/TSS/O&G/emission readings, DG/stack height, hazardous/solid waste details, green belt %, rainwater harvesting, and remarks found across ALL uploaded PDFs, photos, files, and text. Set source to the exact file name or "Submitted Text". Never invent unreadable numbers.',
-        '3. Clearly PREDICT WHETHER THE USER WILL GET AN NOC OR NOT based directly on the official government authority limits database above compared against the exact values in the uploaded file(s)/data: set nocVerdict to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write verdictHeadline as a direct prediction (e.g., "Likely to receive NOC..." or "Unlikely to receive NOC yet — X shortfalls vs. government limits") and verdictExplanation citing exact numbers read vs. exact government authority limits.',
-        '4. Always populate departmentVerdicts for ALL THREE departments ("fire", "environment", "pcb"): give specific predictions and exact shortfalls against government limits, or "More Details Needed" if that department has zero data in the file.',
-        '5. In improvementsToGetNoc, list 3 to 6 concrete prioritized actions needed to pass government authority scrutiny and get the NOC.',
-        '6. Compare every readable parameter against the government authority limits in checks (Compliant, Gap, Missing, or Review).',
-        '7. List flaws in flawsAndChanges, field-by-field modification suggestions in suggestions, and a concise pre-filing checklist.',
+        'Fast, accurate evaluation tasks:',
+        '1. Read all key measurements, tables, lab readings, dimensions, and specifications from ALL attached files and submitted text quickly and accurately.',
+        '2. In extractedDetails, capture exact verbatim values with units and source filename. Never invent unreadable numbers.',
+        `3. Compare every readable value strictly against ${jurisdiction} / ${domainLabel(domain)} limits above. Set nocVerdict honestly to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write a concise verdictHeadline and verdictExplanation.`,
+        strictDeptRule,
+        `5. In flawsAndChanges, list only ${jurisdiction} / ${domainLabel(domain)} reasons why the NOC may be rejected or delayed.`,
+        `6. In improvementsToGetNoc, list concise prioritized improvements needed for ${jurisdiction} / ${domainLabel(domain)} approval.`,
+        `7. In checks, compare readable parameters strictly for ${domainLabel(domain)} with exact submittedValue, governmentStandard, and reference citing ${jurisdiction}.`,
+        '8. Populate suggestions (field-by-field modifications) and a concise pre-filing document checklist.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -2019,74 +2036,80 @@ async function createServer() {
           : textPrompt;
 
       let parsed: Record<string, unknown> | null = null;
-      // Stage 1: Multimodal (or direct text) structured Gemini call with retry
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let readingMode: 'deep' | 'text' | 'local' = 'deep';
+
+      // Single fast primary multimodal call (seconds-only response target)
+      try {
+        const interaction = await withTimeout(
+          ai.interactions.create({
+            model: RULES_DATA.models.dataChecker,
+            input: inputContent,
+            system_instruction: STRICT_DOMAIN_INSTRUCTION,
+            generation_config: { thinking_level: 'minimal' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: CHECKER_RESPONSE_SCHEMA,
+            },
+            store: false,
+          }),
+          CHECKER_TIMEOUT_MS,
+          'CHECKER_TIMEOUT'
+        );
+        const rawText = extractAllModelText(interaction);
+        parsed = extractJsonObject(rawText);
+        readingMode = 'deep';
+      } catch {
+        parsed = null;
+      }
+
+      // Fast text-only fallback if multimodal timed out or failed
+      if (!parsed && multimodalFiles.length > 0 && combinedTextForFallback.trim()) {
         try {
-          const interaction = await withTimeout(
-            callWithRetry(() =>
-              ai.interactions.create({
-                model: RULES_DATA.models.dataChecker,
-                input: inputContent,
-                system_instruction: STRICT_DOMAIN_INSTRUCTION,
-                generation_config: { thinking_level: 'minimal' },
-                response_format: {
-                  type: 'text',
-                  mime_type: 'application/json',
-                  schema: CHECKER_RESPONSE_SCHEMA,
-                },
-                store: false,
-              })
-            ),
-            CHECKER_TIMEOUT_MS,
-            'CHECKER_TIMEOUT'
+          const textOnlyInteraction = await withTimeout(
+            ai.interactions.create({
+              model: RULES_DATA.models.quickSearch,
+              input: `${textPrompt}\n\nReadable text extracted from attached files:\n${combinedTextForFallback.slice(0, 14000)}`,
+              system_instruction: STRICT_DOMAIN_INSTRUCTION,
+              generation_config: { thinking_level: 'minimal' },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: CHECKER_RESPONSE_SCHEMA,
+              },
+              store: false,
+            }),
+            7000,
+            'CHECKER_TEXT_TIMEOUT'
           );
-          const rawText = extractAllModelText(interaction);
-          parsed = extractJsonObject(rawText);
-          break;
-        } catch (attemptErr) {
-          const isRetryable =
-            attemptErr instanceof SyntaxError ||
-            (attemptErr instanceof Error &&
-              (attemptErr.message === 'EMPTY_JSON_RESPONSE' || attemptErr.message === 'CHECKER_TIMEOUT'));
-          if (!isRetryable || attempt === 1) {
-            // Stage 2: If multimodal file caused an error, retry using extracted readable text instead of failing
-            if (multimodalFiles.length > 0 && combinedTextForFallback.trim()) {
-              try {
-                const textOnlyInteraction = await withTimeout(
-                  ai.interactions.create({
-                    model: RULES_DATA.models.dataChecker,
-                    input: `${textPrompt}\n\nReadable text extracted from attached files:\n${combinedTextForFallback.slice(0, 15000)}`,
-                    system_instruction: STRICT_DOMAIN_INSTRUCTION,
-                    generation_config: { thinking_level: 'minimal' },
-                    response_format: {
-                      type: 'text',
-                      mime_type: 'application/json',
-                      schema: CHECKER_RESPONSE_SCHEMA,
-                    },
-                    store: false,
-                  }),
-                  30000,
-                  'CHECKER_TEXT_TIMEOUT'
-                );
-                const rawText2 = extractAllModelText(textOnlyInteraction);
-                parsed = extractJsonObject(rawText2);
-              } catch {
-                parsed = null;
-              }
-            }
-            break;
-          }
+          const rawText2 = extractAllModelText(textOnlyInteraction);
+          parsed = extractJsonObject(rawText2);
+          readingMode = 'text';
+        } catch {
+          parsed = null;
         }
       }
 
       if (parsed) {
-        // Always provide an actionable NOC eligibility verdict, percentage & authority limits (never OUT_OF_SCOPE)
         parsed.scopeStatus = 'IN_SCOPE';
         if (parsed.nocVerdict === 'Out of Scope') {
           parsed.nocVerdict = 'Needs Improvements';
         }
         const report = normalizeComplianceReport(parsed);
+        if (domain !== 'all') {
+          report.domain = domain;
+          report.departmentVerdicts = report.departmentVerdicts.filter((d) => d.department === domain);
+        }
         const fallback = buildSafeFallback();
+        if (report.departmentVerdicts.length === 0 && fallback.departmentVerdicts) {
+          report.departmentVerdicts = fallback.departmentVerdicts.map((d) => ({
+            department: d.department,
+            verdict: d.verdict,
+            answer: d.answer,
+            topImprovement: d.topImprovement,
+            nocPercentage: d.nocPercentage,
+          }));
+        }
         if (report.extractedDetails.length === 0 && fallback.extractedDetails) {
           report.extractedDetails = fallback.extractedDetails.map((d) => ({
             label: d.label,
@@ -2100,20 +2123,20 @@ async function createServer() {
         if (report.improvementsToGetNoc.length === 0 && fallback.improvementsToGetNoc) {
           report.improvementsToGetNoc = fallback.improvementsToGetNoc;
         }
-        report.authorityLimitsBasis = `State Fire & Emergency Services (${jurisdiction} · NBC 2016 Part 4) · MoEFCC / SEIAA (EIA 2006) · CPCB / ${jurisdiction} PCB (EPA 1986 Schedule VI)`;
+        report.authorityLimitsBasis = boardBasisLabel;
         if (!res.headersSent) {
-          res.json({ report, officialPortals });
+          res.json({ report, officialPortals, readingMode });
         }
         return;
       }
 
-      // Stage 3: Deterministic government-limits fallback (zero error message shown)
+      // Stage 3: Instant deterministic government-limits fallback (zero error message shown)
       if (!res.headersSent) {
-        res.json({ report: buildSafeFallback(), officialPortals });
+        res.json({ report: buildSafeFallback(), officialPortals, readingMode: 'local' });
       }
     } catch {
       if (!res.headersSent) {
-        res.json({ report: buildSafeFallback(), officialPortals });
+        res.json({ report: buildSafeFallback(), officialPortals, readingMode: 'local' });
       }
     }
   });
@@ -2314,7 +2337,7 @@ async function createServer() {
     const jurisdiction =
       typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
         ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
-        : 'India (National Baseline)';
+        : 'Telangana';
     const projectType =
       typeof body.projectType === 'string' ? body.projectType.trim().slice(0, 140) : '';
     const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 5000) : '';
@@ -2545,7 +2568,7 @@ async function createServer() {
         res.json({
           report: buildFallbackComplianceReport({
             domain: 'all',
-            jurisdiction: 'India (National Baseline)',
+            jurisdiction: 'Telangana',
             submittedData: '',
             files: [],
           }),
@@ -2557,7 +2580,7 @@ async function createServer() {
         res.json({
           report: buildFallbackDrawingReport({
             domain: 'all',
-            jurisdiction: 'India (National Baseline)',
+            jurisdiction: 'Telangana',
             submittedData: '',
             files: [],
           }),

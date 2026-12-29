@@ -608,7 +608,7 @@ function parseMetrics(text: string): ParsedMetrics {
 }
 
 export function buildFallbackComplianceReport(input: EvaluatorInput): ComplianceReport {
-  const jurisdiction = input.jurisdiction?.trim() || 'India (National Baseline)';
+  const jurisdiction = input.jurisdiction?.trim() || 'Telangana';
   const submittedText = (input.submittedData || '').trim();
   const combinedTextParts: string[] = [];
   if (input.projectName) combinedTextParts.push(`Project Name: ${input.projectName}`);
@@ -1210,31 +1210,35 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
     }
   }
 
-  // Ensure every submitted file is acknowledged and helpful defaults exist when an image/scanned PDF has no readable text layer
+  // Ensure every submitted file is acknowledged and helpful defaults exist strictly for selected board(s)
   if (checks.length === 0) {
-    checks.push(
-      {
+    if (input.domain === 'all' || input.domain === 'fire') {
+      checks.push({
         parameter: 'Building Height, Setbacks & Exits',
         submittedValue: 'Provided in submission',
         governmentStandard: '>= 15 m high-rise: 6 m setback, 2 staircases >= 1.5 m, UG tank >= 50,000–1,00,000 L',
         status: 'Missing',
-        reference: `State Fire & Emergency Services (${jurisdiction}) · NBC 2016 Part 4`,
-      },
-      {
+        reference: `${jurisdiction} Fire & Emergency Services · NBC 2016 Part 4`,
+      });
+    }
+    if (input.domain === 'all' || input.domain === 'environment') {
+      checks.push({
         parameter: 'Built-Up Area, Green Belt & STP',
         submittedValue: 'Provided in submission',
         governmentStandard: '>= 20,000 sq.m needs EC; green belt >= 15% (33% industrial); STP >= 100% sewage',
         status: 'Missing',
-        reference: 'MoEFCC / SEIAA / PARIVESH · EIA Notification 2006',
-      },
-      {
+        reference: `SEIAA ${jurisdiction} / MoEFCC · EIA Notification 2006`,
+      });
+    }
+    if (input.domain === 'all' || input.domain === 'pcb') {
+      checks.push({
         parameter: 'Effluent & Emission Parameters',
         submittedValue: 'Provided in submission',
         governmentStandard: 'pH 5.5–9.0, BOD <= 30 mg/L, COD <= 250 mg/L, TSS <= 100 mg/L, Oil & Grease <= 10 mg/L',
         status: 'Missing',
-        reference: `CPCB / ${jurisdiction} PCB · EPA 1986 Schedule VI`,
-      }
-    );
+        reference: `${jurisdiction} PCB / CPCB · EPA 1986 Schedule VI`,
+      });
+    }
   }
 
   const totalGaps = fireGaps + envGaps + pcbGaps;
@@ -1256,7 +1260,7 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
         ? 'Major Gaps Found'
         : 'Needs Revisions';
 
-  const departmentVerdicts: DepartmentNocVerdict[] = [
+  const allDepartmentVerdicts: DepartmentNocVerdict[] = [
     {
       department: 'fire',
       verdict:
@@ -1269,10 +1273,10 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
               : 'More Details Needed',
       answer:
         fireGaps > 0
-          ? `Against ${jurisdiction} Fire Services & Central BIS NBC 2016 Part 4: ${fireIssues.join(' ')}`
+          ? `Against ${jurisdiction} Fire Services limits: ${fireIssues.join(' ')}`
           : fireOk > 0
-            ? `All readable Fire Safety parameters meet baseline ${jurisdiction} Fire Services & BIS NBC 2016 Part 4 limits.`
-            : `Add building height, setbacks, staircase count/width, and fire water tank size for a high-confidence ${jurisdiction} Fire NOC score.`,
+            ? `All readable Fire Safety parameters meet baseline ${jurisdiction} Fire Services limits.`
+            : `Add building height, setbacks, staircase count/width, and fire water tank size for a precise ${jurisdiction} Fire NOC score.`,
       topImprovement:
         fireIssues[0] ||
         'Confirm 6 m fire tender setback, 2 staircases >= 1.5 m (for >= 15 m), static fire tank, and automatic sprinklers.',
@@ -1289,10 +1293,10 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
               : 'More Details Needed',
       answer:
         envGaps > 0
-          ? `Against ${jurisdiction} SEIAA/SEAC & Central MoEFCC EIA 2006 norms: ${envIssues.join(' ')}`
+          ? `Against ${jurisdiction} SEIAA/SEAC limits: ${envIssues.join(' ')}`
           : envOk > 0
-            ? `All readable Environment parameters meet baseline ${jurisdiction} SEIAA & Central MoEFCC EIA 2006 norms.`
-            : `Add built-up area, plot area, green belt %, STP capacity, and RWH pits for a high-confidence ${jurisdiction} EC score.`,
+            ? `All readable Environment parameters meet baseline ${jurisdiction} SEIAA norms.`
+            : `Add built-up area, plot area, green belt %, STP capacity, and RWH pits for a precise ${jurisdiction} EC score.`,
       topImprovement:
         envIssues[0] ||
         'Verify Item 8(a) 20,000 sq.m EC threshold, green belt ratio (>= 15% urban / 33% industrial), and full-capacity STP.',
@@ -1309,15 +1313,19 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
               : 'More Details Needed',
       answer:
         pcbGaps > 0
-          ? `Against ${jurisdiction} PCB/SPCB & Central CPCB EPA Schedule VI norms: ${pcbIssues.join(' ')}`
+          ? `Against ${jurisdiction} PCB/SPCB limits: ${pcbIssues.join(' ')}`
           : pcbOk > 0
-            ? `All readable effluent/emission parameters meet baseline ${jurisdiction} PCB & Central CPCB discharge limits.`
-            : `Add industry category, effluent readings (pH, BOD, COD, TSS, O&G), ETP size, and DG stack height for a high-confidence ${jurisdiction} PCB score.`,
+            ? `All readable effluent/emission parameters meet baseline ${jurisdiction} PCB discharge limits.`
+            : `Add industry category, effluent readings (pH, BOD, COD, TSS, O&G), ETP size, and DG stack height for a precise ${jurisdiction} PCB score.`,
       topImprovement:
         pcbIssues[0] ||
-        'Confirm Red/Orange/Green/White category, CTE/CTO filing, and CPCB Schedule VI discharge compliance.',
+        'Confirm Red/Orange/Green/White category, CTE/CTO filing, and discharge compliance.',
     },
   ];
+  const departmentVerdicts: DepartmentNocVerdict[] =
+    input.domain === 'all'
+      ? allDepartmentVerdicts
+      : allDepartmentVerdicts.filter((d) => d.department === input.domain);
 
   const score = computeNocPredictionScore(checks, departmentVerdicts, flaws, nocVerdict);
   const scoredDepartmentVerdicts: DepartmentNocVerdict[] = departmentVerdicts.map((dv) => ({
@@ -1326,22 +1334,64 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
   }));
 
   const fileListLabel = input.files.length > 0 ? input.files.map((f) => f.fileName).join(', ') : 'submitted details';
+  const boardBasisLabel =
+    input.domain === 'fire'
+      ? `${jurisdiction} Fire & Emergency Services`
+      : input.domain === 'environment'
+        ? `SEIAA ${jurisdiction} (Environment Clearance)`
+        : input.domain === 'pcb'
+          ? `${jurisdiction} Pollution Control Board (PCB)`
+          : `${jurisdiction} Fire Services · SEIAA ${jurisdiction} · ${jurisdiction} PCB`;
 
   const verdictHeadline =
     nocVerdict === 'Likely Eligible'
-      ? `${score.nocPercentage}% NOC Approval Chance — Likely to get NOC from readable values in ${fileListLabel}`
+      ? `${score.nocPercentage}% NOC Approval Chance — Likely to get ${input.domain === 'all' ? 'NOC' : input.domain.toUpperCase() + ' NOC'} in ${jurisdiction}`
       : nocVerdict === 'Not Eligible Yet'
-        ? `${score.nocPercentage}% NOC Approval Chance — ${totalGaps} government-limit shortfall${totalGaps > 1 ? 's' : ''} found`
+        ? `${score.nocPercentage}% NOC Approval Chance — ${totalGaps} ${jurisdiction} limit shortfall${totalGaps > 1 ? 's' : ''} found`
         : totalGaps > 0
           ? `${score.nocPercentage}% NOC Approval Chance — Fix ${totalGaps} improvement${totalGaps > 1 ? 's' : ''} to reach ~${score.potentialPercentageAfterFixes}%`
-          : `${score.nocPercentage}% Preliminary NOC Readiness for ${fileListLabel}`;
+          : `${score.nocPercentage}% Preliminary NOC Readiness for ${jurisdiction}`;
 
   const verdictExplanation =
     totalGaps > 0
-      ? `Based on official government authority baseline limits (${jurisdiction}, NBC 2016 Part 4, MoEFCC EIA 2006, and CPCB EPA 1986 Schedule VI), your current predicted approval chance is ${score.nocPercentage}% (${score.nocChanceLabel}) with ${totalGaps} shortfall(s) and ${totalOk} passed parameter(s). Resolving the flagged gaps raises your estimated score to up to ${score.potentialPercentageAfterFixes}%.`
+      ? `Based strictly on ${boardBasisLabel} limits, your current predicted approval chance is ${score.nocPercentage}% (${score.nocChanceLabel}) with ${totalGaps} shortfall(s) and ${totalOk} passed parameter(s). Resolving the flagged gaps raises your estimated score to up to ${score.potentialPercentageAfterFixes}%.`
       : totalOk > 0
-        ? `Based on official government authority baseline limits (${jurisdiction}, NBC 2016 Part 4, MoEFCC EIA 2006, and CPCB EPA 1986 Schedule VI), all ${totalOk} measurable parameter(s) passed — giving an estimated ${score.nocPercentage}% (${score.nocChanceLabel}) chance of NOC approval.`
-        : `Your uploaded file(s) (${fileListLabel}) have been recorded and compared against official ${jurisdiction} and central government baseline limits (NBC 2016 Part 4, MoEFCC EIA 2006, CPCB Schedule VI), showing a preliminary ${score.nocPercentage}% readiness score. Add key measurements (height, area, staircases, tank size, STP, or pH/BOD/COD) for a high-confidence exact percentage.`;
+        ? `Based strictly on ${boardBasisLabel} limits, all ${totalOk} measurable parameter(s) passed — giving an estimated ${score.nocPercentage}% (${score.nocChanceLabel}) chance of NOC approval.`
+        : `Your uploaded file(s) (${fileListLabel}) have been evaluated strictly against ${boardBasisLabel} limits, showing a preliminary ${score.nocPercentage}% readiness score. Add key measurements for a sharper exact percentage.`;
+
+  const scopedDefaultImprovements: string[] = [];
+  if (input.domain === 'all' || input.domain === 'fire') {
+    scopedDefaultImprovements.push(
+      `Include ${jurisdiction} Fire water tank capacity, pump rating, staircase widths, and sprinkler coverage details.`
+    );
+  }
+  if (input.domain === 'all' || input.domain === 'environment') {
+    scopedDefaultImprovements.push(
+      `Attach built-up area statement, green belt layout, STP capacity, and rainwater harvesting details for SEIAA ${jurisdiction}.`
+    );
+  }
+  if (input.domain === 'all' || input.domain === 'pcb') {
+    scopedDefaultImprovements.push(
+      `Attach latest lab test report for pH, BOD, COD, TSS, and Oil & Grease for ${jurisdiction} PCB filing.`
+    );
+  }
+  scopedDefaultImprovements.push(
+    `Keep all approved architectural drawings and site schedules signed by a licensed architect per ${jurisdiction} rules.`
+  );
+
+  const scopedChecklist: string[] = [
+    `Signed architectural/site drawings compliant with ${jurisdiction} bye-laws`,
+    'Structural stability & land ownership/lease documents',
+  ];
+  if (input.domain === 'all' || input.domain === 'fire') {
+    scopedChecklist.push(`${jurisdiction} Fire NOC equipment layout (extinguishers, hydrants, sprinklers, alarms)`);
+  }
+  if (input.domain === 'all' || input.domain === 'environment') {
+    scopedChecklist.push(`SEIAA ${jurisdiction} EMP, green belt layout, STP & rainwater harvesting calculation`);
+  }
+  if (input.domain === 'all' || input.domain === 'pcb') {
+    scopedChecklist.push(`${jurisdiction} PCB CTE/CTO application with process flow, ETP/ZLD plan, and lab reports`);
+  }
 
   return {
     scopeStatus: 'IN_SCOPE',
@@ -1355,34 +1405,22 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
     verdictHeadline,
     verdictExplanation,
     predictionConfidence: totalOk + totalGaps >= 3 ? 'High' : totalOk + totalGaps >= 1 ? 'Medium' : 'Preliminary',
-    authorityLimitsBasis: `${jurisdiction} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`,
+    authorityLimitsBasis: boardBasisLabel,
     improvementsToGetNoc:
-      improvements.length > 0
-        ? improvements.slice(0, 6)
-        : [
-            'Keep all approved architectural drawings, site area table, and setback schedule signed by a licensed architect.',
-            'Include Fire water tank capacity, pump rating, staircase widths, and sprinkler coverage details.',
-            'Attach latest lab test report for pH, BOD, COD, TSS, and Oil & Grease if applying for PCB CTO/renewal.',
-          ],
+      improvements.length > 0 ? improvements.slice(0, 6) : scopedDefaultImprovements,
     departmentVerdicts: scoredDepartmentVerdicts,
     extractedDetails: extractedDetails.slice(0, 40),
     summary: verdictExplanation,
     checks,
     flawsAndChanges: flaws,
     suggestions,
-    checklist: [
-      `Signed architectural/site drawings compliant with ${jurisdiction} bye-laws`,
-      'Structural stability & land ownership/lease documents',
-      'Fire NOC equipment layout (extinguishers, hydrants, sprinklers, alarms) where applicable',
-      'Environment EMP, green belt layout, STP & rainwater harvesting calculation (if >= 20,000 sq.m)',
-      'PCB CTE/CTO application with process flow, ETP/ZLD plan, and emission/effluent lab reports',
-    ],
-    disclaimer: `Preliminary eligibility prediction prepared against central and ${jurisdiction} government authority baseline limits. Always confirm final approval conditions on the official department portal.`,
+    checklist: scopedChecklist,
+    disclaimer: `Preliminary eligibility prediction prepared strictly against ${boardBasisLabel} limits. Always confirm final approval conditions on the official ${jurisdiction} portal.`,
   };
 }
 
 export function buildFallbackDrawingReport(input: EvaluatorInput): DrawingReviewReport {
-  const stateName = input.jurisdiction?.trim() || 'India (National Baseline)';
+  const stateName = input.jurisdiction?.trim() || 'Telangana';
   const combinedText = [
     input.projectType || '',
     input.submittedData || '',

@@ -648,7 +648,7 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenChecker(domain)}
-                    className={`inline-flex items-center gap-1 text-xs font-medium accent-text hover:underline whitespace-nowrap shrink-0`}
+                    className="inline-flex items-center gap-1 text-xs font-medium accent-text hover:underline whitespace-nowrap shrink-0"
                   >
                     <span>Check Project Data</span>
                     <ArrowUpRight className="h-3.5 w-3.5" />

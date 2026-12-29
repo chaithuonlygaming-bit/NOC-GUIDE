@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -36,10 +37,7 @@ import {
   SavedReportEntry,
   ThemeConfig,
 } from '../types';
-import {
-  getSurfaceClasses,
-  safeFetchJson,
-} from '../utils/storage';
+import { getSurfaceClasses, safeFetchJson } from '../utils/storage';
 import {
   buildFallbackComplianceReport,
   calculateCheckGainPct,
@@ -106,10 +104,11 @@ Acoustic Enclosure for DG Set: Not installed.`,
   },
 };
 
-const MAX_FILE_BYTES = 15 * 1024 * 1024;
-const MAX_TOTAL_BASE64_CHARS = 48 * 1024 * 1024;
+const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB per file
+const MAX_TOTAL_BASE64_CHARS = 24 * 1024 * 1024; // Safe multi-file payload budget
 const MAX_FILES = 5;
-const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
+const ALLOWED_SERVER_MIMES = [...ALLOWED_IMAGE_MIMES, 'application/pdf'];
 
 interface CheckerAttachment {
   id: string;
@@ -118,11 +117,12 @@ interface CheckerAttachment {
   sizeBytes: number;
   lastModified: number;
   dataBase64: string;
-  textContent?: string;
+  textContent: string;
   previewUrl: string;
   isImage: boolean;
   dimensions?: string;
   pageCount?: number | null;
+  processingNote?: string;
 }
 
 function formatBytes(bytes: number): string {
@@ -146,73 +146,37 @@ function formatFileDate(timestamp: number): string {
   }
 }
 
-function formatMimeLabel(mimeType: string): string {
-  switch (mimeType) {
-    case 'application/pdf':
-      return 'PDF Document';
-    case 'image/jpeg':
-      return 'JPEG Image';
-    case 'image/png':
-      return 'PNG Image';
-    case 'image/webp':
-      return 'WebP Image';
-    default:
-      return mimeType || 'File';
+function formatFileKind(fileName: string, mimeType: string, isImage: boolean): string {
+  const lower = fileName.toLowerCase();
+  if (mimeType === 'application/pdf' || lower.endsWith('.pdf')) return 'PDF Document';
+  if (/\.(dxf|dwg|cad)$/.test(lower)) return 'CAD / Drawing';
+  if (lower.endsWith('.svg') || mimeType === 'image/svg+xml') return 'Vector Drawing';
+  if (isImage || mimeType.startsWith('image/')) return 'Image / Photo';
+  if (/\.(csv|tsv)$/.test(lower) || mimeType === 'text/csv') return 'Spreadsheet / CSV';
+  if (/\.(txt|md|log|json|xml)$/.test(lower) || mimeType.startsWith('text/')) return 'Text / Data File';
+  return 'Document / File';
+}
+
+function classifyCheckDepartment(
+  parameter: string,
+  reference: string
+): 'fire' | 'environment' | 'pcb' | null {
+  const text = `${parameter} ${reference}`.toLowerCase();
+  if (/fire|nbc|staircase|exit|hydrant|sprinkler|setback|tender|alarm|extinguisher|evacuation|smoke/.test(text)) {
+    return 'fire';
   }
-}
-
-function estimatePdfPages(file: File): Promise<number | null> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const buffer = reader.result;
-        if (!(buffer instanceof ArrayBuffer)) {
-          resolve(null);
-          return;
-        }
-        const text = new TextDecoder('latin1').decode(new Uint8Array(buffer));
-        const matches = text.match(/\/Type\s*\/Page\b(?!s)/g);
-        resolve(matches && matches.length > 0 ? matches.length : null);
-      } catch {
-        resolve(null);
-      }
-    };
-    reader.onerror = () => resolve(null);
-    reader.readAsArrayBuffer(file);
-  });
-}
-
-function readImageDimensions(previewUrl: string): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        resolve(`${img.naturalWidth} × ${img.naturalHeight} px`);
-      } else {
-        resolve(undefined);
-      }
-    };
-    img.onerror = () => resolve(undefined);
-    img.src = previewUrl;
-  });
-}
-
-function readBase64(file: File): Promise<string> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      resolve(result.includes(',') ? result.split(',')[1] : result);
-    };
-    reader.onerror = () => resolve('');
-    reader.readAsDataURL(file);
-  });
+  if (/pcb|cpcb|spcb|effluent|etp|zld|bod|cod|tss|tds|ph\b|oil\s*&?\s*grease|stack|emission|pm10|pm2\.5|so2|nox|noise|dg\s*set|hazardous|cte|cto|pollution|electroplating|dyeing/.test(text)) {
+    return 'pcb';
+  }
+  if (/environment|seiaa|seac|moefcc|parivesh|eia|green\s*belt|stp|sewage|rainwater|rwh|built-?up|solid\s*waste|organic\s*waste|township|ec\b/.test(text)) {
+    return 'environment';
+  }
+  return null;
 }
 
 function resolveFileMime(file: File): string {
   const mime = (file.type || '').trim().toLowerCase();
-  if (ALLOWED_TYPES.includes(mime)) return mime;
+  if (ALLOWED_SERVER_MIMES.includes(mime)) return mime;
   const lower = (file.name || '').trim().toLowerCase();
   if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.png')) return 'image/png';
@@ -238,27 +202,101 @@ function isTextLikeFile(file: File, mimeType: string): boolean {
   );
 }
 
-function convertOrCompressImage(previewUrl: string, maxDim = 2200, quality = 0.85): Promise<{ base64: string; mimeType: string } | null> {
+function readBlobAsBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      resolve(result.includes(',') ? result.split(',')[1] : result);
+    };
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(blob);
+  });
+}
+
+function readBlobAsText(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === 'string' ? reader.result : '');
+    };
+    reader.onerror = () => resolve('');
+    reader.readAsText(blob);
+  });
+}
+
+function estimatePdfPages(blob: Blob): Promise<number | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const buffer = reader.result;
+        if (!(buffer instanceof ArrayBuffer)) {
+          resolve(null);
+          return;
+        }
+        const text = new TextDecoder('latin1').decode(new Uint8Array(buffer));
+        const matches = text.match(/\/Type\s*\/Page\b(?!s)/g);
+        resolve(matches && matches.length > 0 ? matches.length : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function readImageDimensions(previewUrl: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve(`${img.naturalWidth} × ${img.naturalHeight} px`);
+      } else {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = previewUrl;
+  });
+}
+
+function compressImageToFit(
+  previewUrl: string,
+  maxBytes = MAX_FILE_BYTES,
+  initialMaxDim = 2600
+): Promise<{ base64: string; mimeType: string; approxBytes: number } | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       try {
-        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-        const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(null);
-          return;
+        const attempts = [
+          { dim: initialMaxDim, quality: 0.9 },
+          { dim: 2000, quality: 0.8 },
+          { dim: 1500, quality: 0.68 },
+        ];
+        for (const step of attempts) {
+          const scale = Math.min(1, step.dim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+          const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+          const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', step.quality);
+          const base64 = dataUrl.split(',')[1] || '';
+          const approxBytes = Math.floor((base64.length * 3) / 4);
+          if (base64 && (approxBytes <= maxBytes || step === attempts[attempts.length - 1])) {
+            resolve({ base64, mimeType: 'image/jpeg', approxBytes });
+            return;
+          }
         }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        resolve({ base64: dataUrl.split(',')[1] || '', mimeType: 'image/jpeg' });
+        resolve(null);
       } catch {
         resolve(null);
       }
@@ -286,9 +324,11 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   const [projectType, setProjectType] = useState('');
   const [submittedData, setSubmittedData] = useState('');
   const [attachments, setAttachments] = useState<CheckerAttachment[]>([]);
-  const [openPdfIds, setOpenPdfIds] = useState<string[]>([]);
+  const [openPreviewIds, setOpenPreviewIds] = useState<string[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [readingMode, setReadingMode] = useState<'deep' | 'text' | 'local' | null>(null);
+  const [readingFileNames, setReadingFileNames] = useState<string[]>([]);
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
   const [report, setReport] = useState<ComplianceReport | null>(null);
   const [reportFileNames, setReportFileNames] = useState<string[]>([]);
@@ -316,7 +356,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   }, []);
 
   const liveInputPreview = useMemo(() => {
-    if (attachments.length === 0 && submittedData.trim().length < 10) return null;
+    if (attachments.length === 0 && submittedData.trim().length < 8) return null;
     return buildFallbackComplianceReport({
       domain,
       jurisdiction: selectedState,
@@ -334,8 +374,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     });
   }, [attachments, domain, projectName, projectType, selectedState, submittedData]);
 
-  const togglePdfPreview = (id: string) => {
-    setOpenPdfIds((prev) =>
+  const togglePreview = (id: string) => {
+    setOpenPreviewIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
@@ -346,8 +386,6 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     setProjectName(sample.name);
     setProjectType(sample.type);
     setSubmittedData(sample.data);
-    setReport(null);
-    setActiveReportId(null);
     setAppliedFixes([]);
   };
 
@@ -361,6 +399,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     onStateChange(entry.jurisdiction);
     setAppliedFixes(entry.appliedFixes || []);
     setShowHistory(false);
+    window.setTimeout(() => {
+      resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   };
 
   const toggleFix = (index: number) => {
@@ -378,7 +419,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
     const remaining = MAX_FILES - attachments.length;
     if (remaining <= 0) {
-      void executeCheck(attachments);
+      // Already holding 5 files: re-run evaluation cleanly with zero error message
+      void executeCheck(attachments, true);
       return;
     }
 
@@ -387,7 +429,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
     for (const file of accepted) {
       let mimeType = resolveFileMime(file);
-      const isImgMime = mimeType.startsWith('image/');
+      const isImgMime = mimeType.startsWith('image/') && mimeType !== 'image/svg+xml';
+      const isOver5Mb = file.size > MAX_FILE_BYTES;
       const previewUrl = URL.createObjectURL(file);
       previewUrlsRef.current.add(previewUrl);
 
@@ -395,31 +438,53 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       let textContent = '';
       let dimensions: string | undefined;
       let pageCount: number | null = null;
+      let processingNote: string | undefined;
 
       try {
         if (isTextLikeFile(file, mimeType)) {
-          textContent = (await file.text()).slice(0, 15000);
-        } else {
-          dataBase64 = await readBase64(file);
-          if (isImgMime) {
-            dimensions = await readImageDimensions(previewUrl);
-            if (!ALLOWED_TYPES.includes(mimeType) || file.size > 4 * 1024 * 1024) {
-              const converted = await convertOrCompressImage(previewUrl);
-              if (converted && converted.base64) {
-                dataBase64 = converted.base64;
-                mimeType = converted.mimeType;
+          const textBlob = isOver5Mb ? file.slice(0, MAX_FILE_BYTES) : file;
+          textContent = (await readBlobAsText(textBlob)).slice(0, 15000);
+          if (isOver5Mb) {
+            processingNote = 'First 5 MB analyzed automatically';
+          }
+        } else if (isImgMime) {
+          dimensions = await readImageDimensions(previewUrl);
+          if (isOver5Mb || !ALLOWED_IMAGE_MIMES.includes(mimeType) || file.size > 4.5 * 1024 * 1024) {
+            const compressed = await compressImageToFit(previewUrl, MAX_FILE_BYTES);
+            if (compressed && compressed.base64) {
+              dataBase64 = compressed.base64;
+              mimeType = compressed.mimeType;
+              if (isOver5Mb) {
+                processingNote = `Auto-optimized from ${formatBytes(file.size)} to ~${formatBytes(compressed.approxBytes)}`;
               }
+            } else {
+              const sampleBlob = isOver5Mb ? file.slice(0, MAX_FILE_BYTES) : file;
+              dataBase64 = await readBlobAsBase64(sampleBlob);
+              if (isOver5Mb) processingNote = 'Sampled within 5 MB limit';
             }
-          } else if (mimeType === 'application/pdf') {
-            pageCount = await estimatePdfPages(file);
-            textContent = extractReadableTextFromBase64(dataBase64, mimeType, file.name);
           } else {
-            textContent = extractReadableTextFromBase64(dataBase64, mimeType, file.name);
+            dataBase64 = await readBlobAsBase64(file);
+          }
+        } else {
+          // PDF, CAD/DXF/DWG, or any other document — keep under 5 MB slice for smooth zero-error reading
+          const readBlob = isOver5Mb ? file.slice(0, MAX_FILE_BYTES) : file;
+          if (mimeType === 'application/pdf') {
+            pageCount = await estimatePdfPages(readBlob);
+          }
+          dataBase64 = await readBlobAsBase64(readBlob);
+          textContent = extractReadableTextFromBase64(dataBase64, mimeType, file.name);
+          if (isOver5Mb) {
+            // Do not send truncated invalid PDF bytes as raw multimodal document; rely on extracted text summary
+            dataBase64 = '';
+            processingNote = `File exceeds 5 MB (${formatBytes(file.size)}); readable content extracted within 5 MB limit`;
           }
         }
       } catch {
-        // Keep attachment metadata even if browser cannot decode preview/contents
+        processingNote = 'Metadata and readable details captured';
       }
+
+      const maxBase64Len = Math.ceil((MAX_FILE_BYTES * 4) / 3) + 4096;
+      const safeBase64 = dataBase64 && dataBase64.length <= maxBase64Len ? dataBase64 : '';
 
       loaded.push({
         id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -427,12 +492,13 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         mimeType,
         sizeBytes: file.size,
         lastModified: file.lastModified || 0,
-        dataBase64: dataBase64.length <= 21500000 ? dataBase64 : '',
+        dataBase64: safeBase64,
         textContent,
         previewUrl,
-        isImage: isImgMime && ALLOWED_TYPES.includes(mimeType),
+        isImage: isImgMime && ALLOWED_IMAGE_MIMES.includes(mimeType),
         dimensions,
         pageCount,
+        processingNote,
       });
     }
 
@@ -465,7 +531,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       }
       return prev.filter((item) => item.id !== id);
     });
-    setOpenPdfIds((prev) => prev.filter((item) => item !== id && item !== `report-${id}`));
+    setOpenPreviewIds((prev) => prev.filter((item) => item !== id && item !== `report-${id}`));
   };
 
   const clearAllAttachments = () => {
@@ -476,14 +542,46 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       }
     });
     setAttachments([]);
-    setOpenPdfIds([]);
+    setOpenPreviewIds([]);
+  };
+
+  const saveReportLocally = (finalReport: ComplianceReport, uploadedNames: string[]) => {
+    const entry: SavedReportEntry = {
+      id: `rep-${Date.now()}`,
+      projectName:
+        projectName.trim() ||
+        (uploadedNames.length > 0
+          ? uploadedNames[0]
+          : `${finalReport.domain.toUpperCase()} NOC Review`),
+      projectType: projectType.trim(),
+      jurisdiction: selectedState,
+      domain,
+      fileNames: uploadedNames,
+      savedAt: new Date().toLocaleDateString([], {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      report: finalReport,
+      appliedFixes: [],
+    };
+    setActiveReportId(entry.id);
+    onSaveReport(entry);
   };
 
   const executeCheck = async (filesOverride?: CheckerAttachment[], shouldScroll = false) => {
     const activeFiles = filesOverride ?? attachments;
     const requestId = ++checkRequestIdRef.current;
-    setLoading(true);
     const uploadedNames = activeFiles.map((item) => item.fileName);
+
+    setLoading(true);
+    setReadingMode(null);
+    setReadingFileNames(uploadedNames);
+    setReport(null);
+    setReportFileNames(uploadedNames);
+    setAppliedFixes([]);
+
     const buildLocalPrediction = (): ComplianceReport =>
       buildFallbackComplianceReport({
         domain,
@@ -500,12 +598,6 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           pageCount: item.pageCount,
         })),
       });
-
-    // Show immediate deterministic answer & NOC percentage right away (zero wait, zero error)
-    const immediateReport = buildLocalPrediction();
-    setReport(immediateReport);
-    setReportFileNames(uploadedNames);
-    setAppliedFixes([]);
 
     if (shouldScroll) {
       window.setTimeout(() => {
@@ -538,6 +630,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       const payload = await safeFetchJson<{
         report?: Partial<ComplianceReport>;
         officialPortals?: OfficialPortalRef[];
+        readingMode?: 'deep' | 'text' | 'local';
       }>(
         '/api/noc/check',
         {
@@ -549,37 +642,56 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           submittedData,
           attachments: serializedAttachments,
         },
-        95000
+        14000
       );
 
       if (requestId !== checkRequestIdRef.current) return;
+
+      const mode = payload.readingMode || 'deep';
+      setReadingMode(mode);
       const raw = payload.report ?? {};
       const localFallback = buildLocalPrediction();
-      const effectiveScope: ComplianceReport['scopeStatus'] = 'IN_SCOPE';
       const extractedDetails =
         Array.isArray(raw.extractedDetails) && raw.extractedDetails.length > 0
           ? raw.extractedDetails
           : localFallback.extractedDetails || [];
-      const checks =
+      const rawChecks =
         Array.isArray(raw.checks) && raw.checks.length > 0 ? raw.checks : localFallback.checks;
-      const flawsAndChanges = Array.isArray(raw.flawsAndChanges) ? raw.flawsAndChanges : [];
-      const deptVerdictsRaw =
+      const scopedChecks =
+        domain === 'all'
+          ? rawChecks
+          : rawChecks.filter((c) => {
+              const dept = classifyCheckDepartment(c.parameter, c.reference);
+              return dept === null || dept === domain;
+            });
+      const checks = scopedChecks.length > 0 ? scopedChecks : localFallback.checks;
+      const flawsAndChanges =
+        Array.isArray(raw.flawsAndChanges) && raw.flawsAndChanges.length > 0
+          ? raw.flawsAndChanges
+          : localFallback.flawsAndChanges;
+      const rawDeptVerdicts =
         Array.isArray(raw.departmentVerdicts) && raw.departmentVerdicts.length > 0
           ? raw.departmentVerdicts
           : localFallback.departmentVerdicts || [];
-      const finalVerdict =
+      const deptVerdictsRaw =
+        domain === 'all'
+          ? rawDeptVerdicts
+          : rawDeptVerdicts.filter((d) => d.department === domain);
+      const effectiveDeptVerdicts =
+        deptVerdictsRaw.length > 0 ? deptVerdictsRaw : localFallback.departmentVerdicts || [];
+      const finalVerdict: NocVerdictStatus =
         raw.nocVerdict && raw.nocVerdict !== 'Out of Scope'
           ? raw.nocVerdict
-          : localFallback.nocVerdict;
+          : localFallback.nocVerdict || 'Needs Improvements';
       const computedScore = computeNocPredictionScore(
         checks,
-        deptVerdictsRaw,
+        effectiveDeptVerdicts,
         flawsAndChanges,
         finalVerdict
       );
       const nextReport: ComplianceReport = {
-        scopeStatus: effectiveScope,
-        domain: raw.domain || localFallback.domain,
+        scopeStatus: 'IN_SCOPE',
+        domain: domain === 'all' ? (raw.domain || localFallback.domain) : domain,
         readinessLevel: raw.readinessLevel || localFallback.readinessLevel,
         nocVerdict: finalVerdict,
         nocPercentage: computedScore.nocPercentage,
@@ -587,11 +699,11 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         potentialPercentageAfterFixes: computedScore.potentialPercentageAfterFixes,
         scoreBreakdown: computedScore.scoreBreakdown,
         verdictHeadline:
-          typeof raw.verdictHeadline === 'string' && raw.verdictHeadline.trim() && raw.verdictHeadline !== 'Coming soon'
+          typeof raw.verdictHeadline === 'string' && raw.verdictHeadline.trim()
             ? raw.verdictHeadline
             : localFallback.verdictHeadline,
         verdictExplanation:
-          typeof raw.verdictExplanation === 'string' && raw.verdictExplanation.trim() && raw.verdictExplanation !== 'Coming soon'
+          typeof raw.verdictExplanation === 'string' && raw.verdictExplanation.trim()
             ? raw.verdictExplanation
             : localFallback.verdictExplanation,
         predictionConfidence: raw.predictionConfidence || localFallback.predictionConfidence,
@@ -603,7 +715,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           Array.isArray(raw.improvementsToGetNoc) && raw.improvementsToGetNoc.length > 0
             ? raw.improvementsToGetNoc
             : localFallback.improvementsToGetNoc,
-        departmentVerdicts: deptVerdictsRaw.map((dv) => ({
+        departmentVerdicts: effectiveDeptVerdicts.map((dv) => ({
           ...dv,
           nocPercentage: dv.nocPercentage ?? computedScore.departmentPercentages[dv.department],
         })),
@@ -614,7 +726,10 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             : localFallback.summary,
         checks,
         flawsAndChanges,
-        suggestions: Array.isArray(raw.suggestions) ? raw.suggestions : [],
+        suggestions:
+          Array.isArray(raw.suggestions) && raw.suggestions.length > 0
+            ? raw.suggestions
+            : localFallback.suggestions,
         checklist:
           Array.isArray(raw.checklist) && raw.checklist.length > 0
             ? raw.checklist
@@ -628,55 +743,20 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       setReportFileNames(uploadedNames);
       setReportPortals(Array.isArray(payload.officialPortals) ? payload.officialPortals : []);
       setAppliedFixes([]);
-
-      if (nextReport.scopeStatus === 'IN_SCOPE') {
-        const entry: SavedReportEntry = {
-          id: `rep-${Date.now()}`,
-          projectName: projectName.trim() || `${nextReport.domain.toUpperCase()} Compliance Review`,
-          projectType: projectType.trim(),
-          jurisdiction: selectedState,
-          domain,
-          fileNames: uploadedNames,
-          savedAt: new Date().toLocaleDateString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-          report: nextReport,
-          appliedFixes: [],
-        };
-        setActiveReportId(entry.id);
-        onSaveReport(entry);
-      } else {
-        setActiveReportId(null);
-      }
+      saveReportLocally(nextReport, uploadedNames);
+      window.setTimeout(() => {
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
     } catch {
       if (requestId !== checkRequestIdRef.current) return;
-      // Seamless local government-limits evaluation so user always sees the answer with zero errors
+      // Seamless local government-limits answer with zero errors ever displayed
+      setReadingMode('local');
       const fallbackReport = buildLocalPrediction();
       setReport(fallbackReport);
       setReportFileNames(uploadedNames);
       setReportPortals([]);
       setAppliedFixes([]);
-      const entry: SavedReportEntry = {
-        id: `rep-${Date.now()}`,
-        projectName: projectName.trim() || `${fallbackReport.domain.toUpperCase()} Compliance Review`,
-        projectType: projectType.trim(),
-        jurisdiction: selectedState,
-        domain,
-        fileNames: uploadedNames,
-        savedAt: new Date().toLocaleDateString([], {
-          month: 'short',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-        report: fallbackReport,
-        appliedFixes: [],
-      };
-      setActiveReportId(entry.id);
-      onSaveReport(entry);
+      saveReportLocally(fallbackReport, uploadedNames);
     } finally {
       if (requestId === checkRequestIdRef.current) {
         setLoading(false);
@@ -690,151 +770,10 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
   };
 
   const deriveVerdict = (r: ComplianceReport): NocVerdictStatus => {
-    if (r.nocVerdict) return r.nocVerdict;
-    if (r.scopeStatus === 'OUT_OF_SCOPE') return 'Out of Scope';
+    if (r.nocVerdict && r.nocVerdict !== 'Out of Scope') return r.nocVerdict;
     if (r.readinessLevel === 'Ready for Filing') return 'Likely Eligible';
     if (r.readinessLevel === 'Major Gaps Found') return 'Not Eligible Yet';
     return 'Needs Improvements';
-  };
-
-  const deriveImprovements = (r: ComplianceReport): string[] => {
-    if (Array.isArray(r.improvementsToGetNoc) && r.improvementsToGetNoc.length > 0) {
-      return r.improvementsToGetNoc;
-    }
-    return r.suggestions
-      .slice(0, 5)
-      .map((s) => `${s.field}: Update from "${s.currentValue}" to ${s.suggestedModification}.`);
-  };
-
-  const formatReportText = (r: ComplianceReport): string => {
-    const overallVerdict = deriveVerdict(r);
-    const improvements = deriveImprovements(r);
-    const exportScore = computeNocPredictionScore(
-      r.checks || [],
-      r.departmentVerdicts || [],
-      r.flawsAndChanges || [],
-      overallVerdict
-    );
-    const pct = r.nocPercentage ?? exportScore.nocPercentage;
-    const band = r.nocChanceLabel ?? exportScore.nocChanceLabel;
-    const afterFixes = r.potentialPercentageAfterFixes ?? exportScore.potentialPercentageAfterFixes;
-    const lines: string[] = [
-      `NOC ELIGIBILITY & COMPLIANCE REPORT`,
-      `Project: ${projectName || 'Not specified'}`,
-      `Jurisdiction: ${selectedState}`,
-      `Domain: ${r.domain.toUpperCase()}`,
-      ...(reportFileNames.length > 0
-        ? [`Files Checked (${reportFileNames.length}): ${reportFileNames.join(', ')}`]
-        : []),
-      `NOC Eligibility Verdict: ${overallVerdict}`,
-      `Predicted NOC Approval Chance: ${pct}% (${band})`,
-      ...(afterFixes > pct ? [`Estimated Chance After Fixes: Up to ${afterFixes}%`] : []),
-      `Scoring Basis: ${r.scoreBreakdown ?? exportScore.scoreBreakdown}`,
-      `Readiness: ${r.readinessLevel}`,
-      '',
-      `ANSWER BASED ON YOUR PROVIDED DETAILS`,
-      ...(r.verdictHeadline ? [r.verdictHeadline] : []),
-      r.verdictExplanation || r.summary,
-    ];
-
-    if (r.summary && r.verdictExplanation && r.summary !== r.verdictExplanation) {
-      lines.push('', `SUMMARY`, r.summary);
-    }
-
-    if (Array.isArray(r.extractedDetails) && r.extractedDetails.length > 0) {
-      lines.push('', `ALL EXTRACTED DETAILS FROM UPLOADED FILES & SUBMISSION`);
-      r.extractedDetails.forEach((d) => {
-        lines.push(`- ${d.label}: ${d.value}${d.source ? ` [${d.source}]` : ''}`);
-      });
-    }
-
-    if (Array.isArray(r.departmentVerdicts) && r.departmentVerdicts.length > 0) {
-      lines.push('', `NOC STATUS BY DEPARTMENT`);
-      for (const dv of r.departmentVerdicts) {
-        const label =
-          dv.department === 'fire'
-            ? 'Fire Safety & Fire NOC'
-            : dv.department === 'environment'
-              ? 'Environment Clearance'
-              : 'Pollution Control Board (PCB)';
-        lines.push(`- ${label} [${dv.verdict}]: ${dv.answer}`);
-        if (dv.topImprovement) {
-          lines.push(`  Improvement: ${dv.topImprovement}`);
-        }
-      }
-    }
-
-    if (improvements.length > 0) {
-      lines.push('', `WHAT TO IMPROVE TO GET YOUR NOC`);
-      improvements.forEach((item, idx) => {
-        lines.push(`${idx + 1}. ${item}`);
-      });
-    }
-
-    if (r.checks.length > 0) {
-      lines.push(
-        '',
-        `PARAMETER CHECKS AGAINST GOVERNMENT STANDARDS`,
-        ...r.checks.map(
-          (c) =>
-            `- [${c.status}] ${c.parameter}: Submitted "${c.submittedValue}" | Standard: ${c.governmentStandard} (${c.reference})`
-        )
-      );
-    }
-
-    if (r.flawsAndChanges.length > 0) {
-      lines.push(
-        '',
-        `FLAWS & STANDARD CHANGES TO ADDRESS`,
-        ...r.flawsAndChanges.map((f) => `- [${f.severity}] ${f.issue} — ${f.impact}`)
-      );
-    }
-
-    if (r.suggestions.length > 0) {
-      lines.push(
-        '',
-        `SUGGESTED DATA MODIFICATIONS`,
-        ...r.suggestions.map((s, idx) => {
-          const mark = appliedFixes.includes(idx) ? '[x]' : '[ ]';
-          return `- ${mark} ${s.field}: "${s.currentValue}" -> "${s.suggestedModification}" (${s.rationale})`;
-        })
-      );
-    }
-
-    if (r.checklist.length > 0) {
-      lines.push('', `PRE-FILING CHECKLIST`, ...r.checklist.map((item) => `- [ ] ${item}`));
-    }
-
-    lines.push('', `Note: ${r.disclaimer}`);
-    return lines.join('\n');
-  };
-
-  const handleCopy = async () => {
-    if (!report) return;
-    try {
-      await navigator.clipboard.writeText(formatReportText(report));
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Ignore clipboard permission errors silently
-    }
-  };
-
-  const handleDownload = () => {
-    if (!report) return;
-    const blob = new Blob([formatReportText(report)], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `noc-check-${(projectName || 'report').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
-
-  const handlePrintPdf = () => {
-    window.print();
   };
 
   const statusTone = (status: string) => {
@@ -850,34 +789,19 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     }
   };
 
-  const readinessTone = (level: ComplianceReport['readinessLevel']) => {
-    if (level === 'Ready for Filing') return 'text-emerald-500';
-    if (level === 'Needs Revisions') return 'text-amber-500';
-    if (level === 'Major Gaps Found') return 'text-rose-500';
-    return surface.textSecondary;
-  };
-
   const verdictMeta = (verdict: NocVerdictStatus | DepartmentNocVerdict['verdict']) => {
     switch (verdict) {
       case 'Likely Eligible':
         return {
-          label: 'Likely to Get NOC',
+          label: 'YES — Likely to Get NOC',
           text: 'text-emerald-500',
           badge: 'bg-emerald-500/12 text-emerald-500 border border-emerald-500/30',
           border: 'border-emerald-500/35',
           icon: <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0" />,
         };
-      case 'Needs Improvements':
-        return {
-          label: 'Improvements Needed',
-          text: 'text-amber-500',
-          badge: 'bg-amber-500/12 text-amber-500 border border-amber-500/30',
-          border: 'border-amber-500/35',
-          icon: <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />,
-        };
       case 'Not Eligible Yet':
         return {
-          label: 'Not Eligible Yet',
+          label: 'NO — Not Eligible Yet',
           text: 'text-rose-500',
           badge: 'bg-rose-500/12 text-rose-500 border border-rose-500/30',
           border: 'border-rose-500/35',
@@ -885,7 +809,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         };
       case 'More Details Needed':
         return {
-          label: 'More Details Needed',
+          label: 'CONDITIONAL — More Details Needed',
           text: 'text-sky-500',
           badge: 'bg-sky-500/12 text-sky-500 border border-sky-500/30',
           border: 'border-sky-500/30',
@@ -893,11 +817,11 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         };
       default:
         return {
-          label: 'Compliance Review Ready',
-          text: surface.textMuted,
-          badge: `${surface.panelMuted} ${surface.textMuted} border ${surface.border}`,
-          border: surface.border,
-          icon: <HelpCircle className={`h-4 w-4 shrink-0 ${surface.textMuted}`} />,
+          label: 'CONDITIONAL — Fix Gaps to Get NOC',
+          text: 'text-amber-500',
+          badge: 'bg-amber-500/12 text-amber-500 border border-amber-500/30',
+          border: 'border-amber-500/35',
+          icon: <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />,
         };
     }
   };
@@ -924,64 +848,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
   const activeVerdict = report ? deriveVerdict(report) : null;
   const activeVerdictMeta = activeVerdict ? verdictMeta(activeVerdict) : null;
-  const activeImprovements = report ? deriveImprovements(report) : [];
-  const activeDepartmentVerdicts =
-    report && Array.isArray(report.departmentVerdicts) ? report.departmentVerdicts : [];
-  const activeScore = report
-    ? computeNocPredictionScore(
-        report.checks || [],
-        activeDepartmentVerdicts,
-        report.flawsAndChanges || [],
-        activeVerdict || undefined
-      )
-    : null;
-  const activePercentage = report ? (report.nocPercentage ?? activeScore?.nocPercentage ?? 0) : 0;
-  const activeChanceLabel =
-    report?.nocChanceLabel ?? activeScore?.nocChanceLabel ?? 'Conditional Chance';
-  const activePotentialPct =
-    report?.potentialPercentageAfterFixes ??
-    activeScore?.potentialPercentageAfterFixes ??
-    activePercentage;
-  const activeScoreBreakdown = report?.scoreBreakdown ?? activeScore?.scoreBreakdown ?? '';
-  const pctStrokeColor =
-    activePercentage >= 80
-      ? '#10b981'
-      : activePercentage >= 60
-        ? '#0ea5e9'
-        : activePercentage >= 40
-          ? '#f59e0b'
-          : '#f43f5e';
-  const pctTextColor =
-    activePercentage >= 80
-      ? 'text-emerald-500'
-      : activePercentage >= 60
-        ? 'text-sky-500'
-        : activePercentage >= 40
-          ? 'text-amber-500'
-          : 'text-rose-500';
-  const ringRadius = 40;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringOffset = ringCircumference * (1 - Math.max(0, Math.min(100, activePercentage)) / 100);
-  const activeAuthorityGroups = useMemo(() => {
-    const activeDom = report?.domain || domain;
-    const keys: Array<'fire' | 'environment' | 'pcb'> =
-      activeDom === 'fire' || activeDom === 'environment' || activeDom === 'pcb'
-        ? [activeDom]
-        : ['fire', 'environment', 'pcb'];
-    return keys.map((key) => {
-      const dept = governmentLimitsData.departments[key];
-      const stateEntry = officialPortalsData.portalDirectory.find(
-        (p) => p.state.toLowerCase() === selectedState.toLowerCase() && p.department === key
-      );
-      return {
-        key,
-        authority: stateEntry?.authority
-          ? `${stateEntry.authority} · ${dept.authority}`
-          : dept.authority.replace(/State Pollution Control Board/i, `${selectedState} PCB`),
-        limits: dept.limits,
-      };
-    });
-  }, [domain, report?.domain, selectedState]);
+
   const threeDeptAuthorities = useMemo(() => {
     const centralFallback: Record<'fire' | 'environment' | 'pcb', { authority: string; url: string }> = {
       fire: {
@@ -1022,17 +889,27 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     }
     return out;
   }, [selectedState]);
-  const normalizedThreeDeptVerdicts = useMemo(() => {
+
+  const isNationalBaseline = selectedState.trim().toLowerCase() === 'india (national baseline)';
+  const activeDeptKeys = useMemo<Array<'fire' | 'environment' | 'pcb'>>(
+    () => (domain === 'all' ? ['fire', 'environment', 'pcb'] : [domain]),
+    [domain]
+  );
+  const selectedBoardLabel =
+    domain === 'all' ? 'All 3 Boards (Fire · Environment · PCB)' : deptMeta(domain).title;
+
+  const normalizedScopedVerdicts = useMemo(() => {
     if (!report) return [];
     const existing = Array.isArray(report.departmentVerdicts) ? report.departmentVerdicts : [];
-    return (['fire', 'environment', 'pcb'] as const).map((deptKey) => {
+    return activeDeptKeys.map((deptKey) => {
       const found = existing.find((d) => d.department === deptKey);
       if (found) return found;
       const auth = threeDeptAuthorities[deptKey];
+      const authorityLabel = isNationalBaseline ? auth.centralName : auth.stateName;
       return {
         department: deptKey,
         verdict: 'More Details Needed' as const,
-        answer: `Add specific ${deptKey === 'fire' ? 'height, setback, staircase & tank' : deptKey === 'environment' ? 'built-up area, green belt, STP & RWH' : 'effluent pH/BOD/COD, ETP & DG stack'} details to evaluate against ${auth.stateName} and ${auth.centralName}.`,
+        answer: `Add specific ${deptKey === 'fire' ? 'height, setback, staircase & tank' : deptKey === 'environment' ? 'built-up area, green belt, STP & RWH' : 'effluent pH/BOD/COD, ETP & DG stack'} details to evaluate against ${authorityLabel}.`,
         topImprovement:
           deptKey === 'fire'
             ? 'Confirm 6 m fire driveway, 2 staircases >= 1.5 m, static fire water tank & sprinklers.'
@@ -1041,30 +918,262 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
               : 'Verify pH 5.5–9.0, BOD <= 30, COD <= 250, TSS <= 100, O&G <= 10 mg/L & DG stack.',
       };
     });
-  }, [report, threeDeptAuthorities]);
-  const improvementGains = useMemo(() => {
+  }, [activeDeptKeys, isNationalBaseline, report, threeDeptAuthorities]);
+
+  const displayedChecks = useMemo(() => {
     if (!report || !Array.isArray(report.checks)) return [];
-    return report.checks
+    if (domain === 'all') return report.checks;
+    return report.checks.filter((c) => {
+      const dept = classifyCheckDepartment(c.parameter, c.reference);
+      return dept === null || dept === domain;
+    });
+  }, [domain, report]);
+
+  const activeScore = report
+    ? computeNocPredictionScore(
+        displayedChecks,
+        normalizedScopedVerdicts,
+        report.flawsAndChanges || [],
+        activeVerdict || undefined
+      )
+    : null;
+  const activePercentage = report ? (report.nocPercentage ?? activeScore?.nocPercentage ?? 0) : 0;
+  const activeChanceLabel =
+    report?.nocChanceLabel ?? activeScore?.nocChanceLabel ?? 'Conditional Chance';
+  const activePotentialPct =
+    report?.potentialPercentageAfterFixes ??
+    activeScore?.potentialPercentageAfterFixes ??
+    activePercentage;
+  const activeScoreBreakdown = report?.scoreBreakdown ?? activeScore?.scoreBreakdown ?? '';
+
+  const pctStrokeColor =
+    activePercentage >= 80
+      ? '#10b981'
+      : activePercentage >= 60
+        ? '#0ea5e9'
+        : activePercentage >= 40
+          ? '#f59e0b'
+          : '#f43f5e';
+  const pctTextColor =
+    activePercentage >= 80
+      ? 'text-emerald-500'
+      : activePercentage >= 60
+        ? 'text-sky-500'
+        : activePercentage >= 40
+          ? 'text-amber-500'
+          : 'text-rose-500';
+  const ringRadius = 40;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - Math.max(0, Math.min(100, activePercentage)) / 100);
+
+  const activeAuthorityGroups = useMemo(() => {
+    return activeDeptKeys.map((key) => {
+      const dept = governmentLimitsData.departments[key];
+      const stateEntry = officialPortalsData.portalDirectory.find(
+        (p) => p.state.toLowerCase() === selectedState.toLowerCase() && p.department === key
+      );
+      return {
+        key,
+        authority: isNationalBaseline
+          ? dept.authority
+          : stateEntry?.authority ||
+            (key === 'fire'
+              ? `${selectedState} Fire & Emergency Services`
+              : key === 'environment'
+                ? `SEIAA ${selectedState}`
+                : `${selectedState} Pollution Control Board`),
+        limits: dept.limits,
+      };
+    });
+  }, [activeDeptKeys, isNationalBaseline, selectedState]);
+
+  const strictReportPortals = useMemo(() => {
+    const stateOnlyServerPortals = reportPortals.filter((p) => {
+      if (domain !== 'all' && p.department !== domain) return false;
+      if (isNationalBaseline) return p.scope === 'Central';
+      return p.scope === 'State';
+    });
+    if (stateOnlyServerPortals.length > 0) return stateOnlyServerPortals;
+    if (isNationalBaseline) {
+      return officialPortalsData.centralPortals
+        .filter((p) => domain === 'all' || p.department === domain)
+        .map((p) => ({
+          authority: p.authority,
+          department: p.department,
+          scope: 'Central' as const,
+          url: p.url,
+        }));
+    }
+    return officialPortalsData.portalDirectory
+      .filter(
+        (p) =>
+          p.state.toLowerCase() === selectedState.toLowerCase() &&
+          (domain === 'all' || p.department === domain)
+      )
+      .map((p) => ({
+        authority: p.authority,
+        department: p.department,
+        scope: 'State' as const,
+        url: p.url,
+      }));
+  }, [domain, isNationalBaseline, reportPortals, selectedState]);
+
+  const reasonsForNotGettingNoc = useMemo(() => {
+    if (!report) return [];
+    const list: Array<{ title: string; detail: string; severity: 'High' | 'Medium' | 'Low'; standard?: string }> = [];
+    for (const c of displayedChecks) {
+      if (c.status === 'Gap') {
+        list.push({
+          title: `${c.parameter} (${c.submittedValue})`,
+          detail: `Does not meet the official limit: ${c.governmentStandard}.`,
+          severity: 'High',
+          standard: c.reference,
+        });
+      }
+    }
+    for (const f of report.flawsAndChanges || []) {
+      const dup = list.some((existing) =>
+        existing.title.toLowerCase().includes(f.issue.toLowerCase().slice(0, 14))
+      );
+      if (!dup) {
+        list.push({
+          title: f.issue,
+          detail: f.impact,
+          severity: f.severity,
+        });
+      }
+    }
+    if (list.length === 0) {
+      for (const c of displayedChecks) {
+        if (c.status === 'Missing' || c.status === 'Review') {
+          list.push({
+            title: `${c.parameter} needs confirmation`,
+            detail: `Authority checks against: ${c.governmentStandard}. Provide exact measurement or document proof to raise your approval percentage.`,
+            severity: c.status === 'Review' ? 'Medium' : 'Low',
+            standard: c.reference,
+          });
+        }
+      }
+    }
+    return list;
+  }, [displayedChecks, report]);
+
+  const improvementGains = useMemo(() => {
+    if (!report || displayedChecks.length === 0) return [];
+    return displayedChecks
       .map((item, idx) => ({
         item,
         gainPct: calculateCheckGainPct(
-          report.checks,
+          displayedChecks,
           idx,
           report.flawsAndChanges || [],
-          normalizedThreeDeptVerdicts,
+          normalizedScopedVerdicts,
           activeVerdict || undefined
         ),
       }))
       .filter((entry) => entry.item.status !== 'Compliant' && entry.gainPct > 0)
       .sort((a, b) => b.gainPct - a.gainPct)
-      .slice(0, 6);
-  }, [activeVerdict, normalizedThreeDeptVerdicts, report]);
-  const yesNoShort =
-    activeVerdict === 'Likely Eligible'
-      ? 'YES — Likely to Get NOC'
-      : activeVerdict === 'Not Eligible Yet'
-        ? 'NO — Not Eligible Yet'
-        : 'CONDITIONAL — Fix Gaps First';
+      .slice(0, 8);
+  }, [activeVerdict, displayedChecks, normalizedScopedVerdicts, report]);
+
+  const activeImprovements = useMemo(() => {
+    if (!report) return [];
+    if (Array.isArray(report.improvementsToGetNoc) && report.improvementsToGetNoc.length > 0) {
+      return report.improvementsToGetNoc;
+    }
+    return (report.suggestions || [])
+      .slice(0, 6)
+      .map((s) => `${s.field}: Update from "${s.currentValue}" to ${s.suggestedModification}.`);
+  }, [report]);
+
+  const formatReportText = (r: ComplianceReport): string => {
+    const verdict = deriveVerdict(r);
+    const lines: string[] = [
+      `NOC ELIGIBILITY & PERCENTAGE REPORT`,
+      `Project: ${projectName || 'Client Submission'}`,
+      `Selected State: ${selectedState}`,
+      `Selected Control Board: ${selectedBoardLabel}`,
+      `Files Checked (${reportFileNames.length}): ${reportFileNames.join(', ') || 'Text submission'}`,
+      `Will You Get NOC?: ${verdictMeta(verdict).label}`,
+      `Estimated NOC Percentage: ${activePercentage}% (${activeChanceLabel})`,
+      ...(activePotentialPct > activePercentage
+        ? [`Potential Percentage After Improvements: Up to ${activePotentialPct}%`]
+        : []),
+      `Scoring Breakdown: ${activeScoreBreakdown}`,
+      '',
+      `SUMMARY`,
+      r.verdictExplanation || r.summary,
+    ];
+
+    if (reasonsForNotGettingNoc.length > 0) {
+      lines.push('', `REASONS FOR NOT GETTING / DELAY IN NOC`);
+      reasonsForNotGettingNoc.forEach((reason, idx) => {
+        lines.push(`${idx + 1}. [${reason.severity}] ${reason.title} — ${reason.detail}`);
+      });
+    }
+
+    if (normalizedScopedVerdicts.length > 0) {
+      lines.push(
+        '',
+        domain === 'all'
+          ? `ALL THREE DEPARTMENTS (${selectedState.toUpperCase()})`
+          : `${selectedBoardLabel.toUpperCase()} (${selectedState.toUpperCase()})`
+      );
+      normalizedScopedVerdicts.forEach((dv) => {
+        const auth = threeDeptAuthorities[dv.department];
+        const authorityLabel = isNationalBaseline ? auth.centralName : auth.stateName;
+        const pct = dv.nocPercentage ?? activeScore?.departmentPercentages[dv.department] ?? 32;
+        lines.push(
+          `- ${deptMeta(dv.department).title}: ${pct}% (${dv.verdict}) | Authority: ${authorityLabel}`,
+          `  ${dv.answer}`,
+          ...(dv.topImprovement ? [`  Improvement: ${dv.topImprovement}`] : [])
+        );
+      });
+    }
+
+    if (activeImprovements.length > 0) {
+      lines.push('', `IMPROVEMENTS TO GET NOC`);
+      activeImprovements.forEach((item, idx) => lines.push(`${idx + 1}. ${item}`));
+    }
+
+    if (displayedChecks.length > 0) {
+      lines.push(
+        '',
+        `COMPARISON AGAINST ${selectedState.toUpperCase()} STANDARDS`,
+        ...displayedChecks.map(
+          (c) =>
+            `- [${c.status}] ${c.parameter}: ${c.submittedValue} | Limit: ${c.governmentStandard} (${c.reference})`
+        )
+      );
+    }
+
+    lines.push('', `Note: ${r.disclaimer}`);
+    return lines.join('\n');
+  };
+
+  const handleCopy = async () => {
+    if (!report) return;
+    try {
+      await navigator.clipboard.writeText(formatReportText(report));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failures silently
+    }
+  };
+
+  const handleDownload = () => {
+    if (!report) return;
+    const blob = new Blob([formatReportText(report)], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `noc-check-${(projectName || 'report').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
@@ -1072,7 +1181,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       <section className="no-print flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1.5 max-w-2xl">
           <p className={`text-xs font-medium ${surface.textSecondary}`}>
-            NOC Eligibility Verdict · Fire, Environment &amp; PCB · Improvement Plan
+            PDF, Images &amp; Drawings · Multiple Files (Max 5 MB Each) · Instant NOC Verdict &amp; %
           </p>
           <h1
             className={`font-display text-3xl sm:text-4xl font-semibold tracking-tight ${surface.textPrimary}`}
@@ -1080,9 +1189,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             NOC Data Checker
           </h1>
           <p className={`text-sm ${surface.textSecondary}`}>
-            Enter your project data or attach a PDF/photo to see whether you are likely to get an
-            NOC across Fire, Environment, and PCB, with an answer based on your exact details and
-            what to improve first.
+            Upload up to 5 PDFs, photos, or drawings (max 5 MB each) for a fast result showing ONLY{' '}
+            {selectedState} data and ONLY your selected control board ({selectedBoardLabel}).
           </p>
         </div>
 
@@ -1102,21 +1210,21 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             onClick={() => loadSample('fire')}
             className={`px-3 py-1.5 text-xs font-medium app-radius-sm whitespace-nowrap ${surface.panelMuted} ${surface.textPrimary}`}
           >
-            Fire Example
+            Fire Sample
           </button>
           <button
             type="button"
             onClick={() => loadSample('environment')}
             className={`px-3 py-1.5 text-xs font-medium app-radius-sm whitespace-nowrap ${surface.panelMuted} ${surface.textPrimary}`}
           >
-            Environment Example
+            Environment Sample
           </button>
           <button
             type="button"
             onClick={() => loadSample('pcb')}
             className={`px-3 py-1.5 text-xs font-medium app-radius-sm whitespace-nowrap ${surface.panelMuted} ${surface.textPrimary}`}
           >
-            PCB Example
+            PCB Sample
           </button>
         </div>
       </section>
@@ -1127,10 +1235,10 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h2 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                Saved Compliance Reports
+                Saved NOC Reports
               </h2>
               <p className={`text-xs ${surface.textMuted}`}>
-                Stored locally in this browser so you can reopen or compare past checks anytime.
+                Saved locally in this browser for quick comparison.
               </p>
             </div>
             {savedReports.length > 0 && (
@@ -1148,20 +1256,19 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           </div>
 
           {savedReports.length === 0 ? (
-            <p className={`text-sm py-4 ${surface.textMuted}`}>
-              No saved reports yet. Complete a check below to save it automatically.
+            <p className={`text-sm py-3 ${surface.textMuted}`}>
+              No saved reports yet. Upload a file or check project data below to save automatically.
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {savedReports.map((entry) => {
                 const isSelected = activeReportId === entry.id;
-                const totalFixes = entry.report.suggestions.length;
-                const doneFixes = (entry.appliedFixes || []).length;
+                const entryVerdict = deriveVerdict(entry.report);
                 return (
                   <div
                     key={entry.id}
-                    className={`flex items-start justify-between gap-2 p-4 app-radius-sm border transition-colors ${
-                      isSelected ? 'accent-border ring-1 ' + surface.panelMuted : surface.panelMuted
+                    className={`flex items-start justify-between gap-2 p-4 app-radius-sm border ${
+                      isSelected ? `accent-border ${surface.panelMuted}` : `${surface.border} ${surface.panelMuted}`
                     }`}
                   >
                     <button
@@ -1172,15 +1279,14 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                       <div className={`text-sm font-semibold truncate ${surface.textPrimary}`}>
                         {entry.projectName}
                       </div>
-                      <div className={`text-xs ${surface.textMuted} truncate`}>
+                      <div className={`text-xs truncate ${surface.textMuted}`}>
                         {entry.jurisdiction} · {entry.report.domain.toUpperCase()}
                       </div>
                       <div className="text-[11px] tabular-nums flex items-center gap-2">
-                        <span className={verdictMeta(deriveVerdict(entry.report)).text}>
-                          {entry.report.nocVerdict || entry.report.readinessLevel}
-                        </span>
-                        <span className={surface.textMuted}>
-                          · {doneFixes}/{totalFixes} fixes
+                        <span className={`font-semibold ${verdictMeta(entryVerdict).text}`}>
+                          {entry.report.nocPercentage !== undefined
+                            ? `${entry.report.nocPercentage}% · ${entryVerdict}`
+                            : entryVerdict}
                         </span>
                       </div>
                       <div className={`text-[11px] ${surface.textMuted}`}>{entry.savedAt}</div>
@@ -1192,7 +1298,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                         if (activeReportId === entry.id) setActiveReportId(null);
                       }}
                       aria-label={`Delete report ${entry.projectName}`}
-                      className={`p-1 transition-colors ${surface.textMuted} hover:text-rose-500`}
+                      className={`p-1 ${surface.textMuted} hover:text-rose-500`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1208,14 +1314,14 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       <form onSubmit={runCheck} className={`no-print p-6 app-radius space-y-5 ${surface.panel}`}>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <label className="space-y-1.5">
-            <span className={`text-xs font-medium ${surface.textSecondary}`}>NOC Category</span>
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>NOC Department</span>
             <select
               value={domain}
               onChange={(e) => setDomain(e.target.value as NocDomain)}
               className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
             >
               <option value="all" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
-                Auto-detect (Fire / Env / PCB)
+                All 3 (Fire · Environment · PCB)
               </option>
               <option value="fire" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
                 Fire Safety &amp; Fire NOC
@@ -1230,7 +1336,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           </label>
 
           <label className="space-y-1.5">
-            <span className={`text-xs font-medium ${surface.textSecondary}`}>State / Baseline</span>
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>State Authority</span>
             <select
               value={selectedState}
               onChange={(e) => onStateChange(e.target.value)}
@@ -1268,54 +1374,19 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           </label>
 
           <label className="space-y-1.5">
-            <span className={`text-xs font-medium ${surface.textSecondary}`}>
-              Project / Client Name
-            </span>
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>Project Name</span>
             <input
               type="text"
               maxLength={120}
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
-              placeholder="Optional name"
+              placeholder="Optional project name"
               className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
             />
           </label>
         </div>
 
-        <label className="block space-y-1.5">
-          <span className={`text-xs font-medium ${surface.textSecondary}`}>
-            Building / Facility Type
-          </span>
-          <input
-            type="text"
-            maxLength={120}
-            value={projectType}
-            onChange={(e) => setProjectType(e.target.value)}
-            placeholder="e.g. G+5 Commercial Building, Textile Dyeing Unit, Residential Township"
-            className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
-          />
-        </label>
-
-        <label className="block space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className={`text-xs font-medium ${surface.textSecondary}`}>
-              Submitted Client Data / Measurements
-            </span>
-            <span className={`text-[11px] tabular-nums ${surface.textMuted}`}>
-              {submittedData.length} / 50,000
-            </span>
-          </div>
-          <textarea
-            value={submittedData}
-            onChange={(e) => setSubmittedData(e.target.value)}
-            rows={7}
-            maxLength={50000}
-            placeholder="Paste building dimensions, setbacks, staircase widths, water tank capacity, effluent BOD/COD/pH values, green belt area, STP/ETP specs, stack height, or NOC application notes..."
-            className={`w-full resize-y p-4 text-sm leading-relaxed app-radius-sm outline-none ${surface.input}`}
-          />
-        </label>
-
-        {/* Multi-File PDF & Photo Dropzone with Full File Details */}
+        {/* Multi-File Dropzone (Max 5 files · 5 MB per file) */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -1324,7 +1395,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
           className={`p-5 app-radius border-2 border-dashed transition-colors space-y-4 ${
-            isDragging ? 'accent-border ' + surface.panelMuted : `${surface.border} ${surface.panelMuted}`
+            isDragging
+              ? `accent-border ${surface.panelMuted}`
+              : `${surface.border} ${surface.panelMuted}`
           }`}
         >
           <input
@@ -1343,30 +1416,31 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 </div>
                 <div className="space-y-0.5">
                   <p className={`text-sm font-semibold ${surface.textPrimary}`}>
-                    Drop any PDF, image, drawing, or report file here
+                    Upload PDFs, images, or drawings to get your instant NOC verdict &amp; %
                   </p>
                   <p className={`text-xs ${surface.textMuted}`}>
-                    Up to {MAX_FILES} files · automatically reads PDFs, photos, drawings, CSV, TXT,
-                    and documents to predict your NOC eligibility against official government limits.
+                    Multiple files supported (up to {MAX_FILES} files · max 5 MB each) · PDF, JPG,
+                    PNG, WebP, DXF, DWG, SVG, CSV, TXT · Oversized photos are auto-optimized so you
+                    always get results.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium app-radius-sm accent-bg whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium app-radius-sm accent-bg whitespace-nowrap shrink-0"
               >
                 <FileImage className="h-3.5 w-3.5" />
-                <span>Attach PDFs or Photos</span>
+                <span>Attach Files (Max 5 MB)</span>
               </button>
             </div>
           ) : (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className={`text-xs font-semibold tabular-nums ${surface.textPrimary}`}>
-                  Attached Files &amp; Full Details ({attachments.length}/{MAX_FILES} ·{' '}
+                  Attached Files ({attachments.length}/{MAX_FILES} ·{' '}
                   {formatBytes(attachments.reduce((sum, item) => sum + item.sizeBytes, 0))} total ·
-                  max 15 MB each)
+                  5 MB limit per file)
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -1391,8 +1465,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
               <div className="space-y-3">
                 {attachments.map((file, idx) => {
-                  const isPdf = file.mimeType === 'application/pdf';
-                  const pdfExpanded = openPdfIds.includes(file.id);
+                  const isPdf = file.mimeType === 'application/pdf' || file.fileName.toLowerCase().endsWith('.pdf');
+                  const expanded = openPreviewIds.includes(file.id);
                   return (
                     <div
                       key={file.id}
@@ -1403,32 +1477,39 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                           <img
                             src={file.previewUrl}
                             alt={file.fileName}
-                            className={`h-24 w-32 object-cover app-radius-sm border shrink-0 bg-white/5 ${surface.border}`}
+                            className={`h-20 w-28 object-cover app-radius-sm border shrink-0 bg-white/5 ${surface.border}`}
                           />
                         ) : (
                           <div
-                            className={`h-24 w-32 flex flex-col items-center justify-center gap-1 app-radius-sm border shrink-0 ${surface.border} ${surface.panelMuted}`}
+                            className={`h-20 w-28 flex flex-col items-center justify-center gap-1 app-radius-sm border shrink-0 ${surface.border} ${surface.panelMuted}`}
                           >
-                            <FileText className="h-7 w-7 accent-text" />
+                            <FileText className="h-6 w-6 accent-text" />
                             <span className={`text-[10px] font-medium tabular-nums ${surface.textMuted}`}>
                               {isPdf
                                 ? file.pageCount
-                                  ? `${file.pageCount} Page${file.pageCount > 1 ? 's' : ''}`
-                                  : 'PDF File'
-                                : 'Attached File'}
+                                  ? `${file.pageCount} pg`
+                                  : 'PDF'
+                                : formatFileKind(file.fileName, file.mimeType, file.isImage).split(' ')[0]}
                             </span>
                           </div>
                         )}
 
-                        <div className="flex-1 min-w-0 space-y-2.5">
+                        <div className="flex-1 min-w-0 space-y-2">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className={`text-sm font-semibold break-all ${surface.textPrimary}`}>
                                 {idx + 1}. {file.fileName}
                               </div>
-                              <div className={`text-[11px] ${surface.textMuted}`}>
-                                {formatMimeLabel(file.mimeType)} ({file.mimeType})
+                              <div className={`text-[11px] flex flex-wrap items-center gap-x-2 ${surface.textMuted}`}>
+                                <span>{formatFileKind(file.fileName, file.mimeType, file.isImage)}</span>
+                                <span>· {formatBytes(file.sizeBytes)}</span>
+                                {file.dimensions && <span>· {file.dimensions}</span>}
+                                {file.pageCount && <span>· {file.pageCount} page{file.pageCount > 1 ? 's' : ''}</span>}
+                                <span>· {formatFileDate(file.lastModified)}</span>
                               </div>
+                              {file.processingNote && (
+                                <div className="text-[11px] accent-text mt-0.5">{file.processingNote}</div>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -1440,103 +1521,48 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                             </button>
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs pt-2 border-t border-black/10 dark:border-white/10">
-                            <div>
-                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
-                                File Size
-                              </span>
-                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
-                                {formatBytes(file.sizeBytes)}
-                              </span>
-                            </div>
-                            <div>
-                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
-                                Type
-                              </span>
-                              <span className={`font-medium ${surface.textPrimary}`}>
-                                {isPdf
-                                  ? 'PDF Document'
-                                  : file.isImage
-                                    ? 'Image Photo'
-                                    : file.fileName.toLowerCase().endsWith('.dxf')
-                                      ? 'CAD / DXF Drawing'
-                                      : 'Data / Text File'}
-                              </span>
-                            </div>
-                            <div>
-                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
-                                {isPdf
-                                  ? 'Estimated Pages'
-                                  : file.isImage
-                                    ? 'Dimensions'
-                                    : 'Content Read'}
-                              </span>
-                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
-                                {isPdf
-                                  ? file.pageCount
-                                    ? `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`
-                                    : 'Multi/Single'
-                                  : file.isImage
-                                    ? file.dimensions || 'Image ready'
-                                    : file.textContent
-                                      ? `${file.textContent.length.toLocaleString()} chars`
-                                      : 'Ready'}
-                              </span>
-                            </div>
-                            <div>
-                              <span className={`block text-[10px] uppercase tracking-wide ${surface.textMuted}`}>
-                                Last Modified
-                              </span>
-                              <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
-                                {formatFileDate(file.lastModified)}
-                              </span>
-                            </div>
-                          </div>
-
-                          {isPdf && (
+                          <div className="flex flex-wrap items-center gap-4 text-xs">
                             <button
                               type="button"
-                              onClick={() => togglePdfPreview(file.id)}
-                              className="inline-flex items-center gap-1.5 text-xs font-medium accent-text hover:underline"
+                              onClick={() => togglePreview(file.id)}
+                              className="inline-flex items-center gap-1 font-medium accent-text hover:underline"
                             >
-                              {pdfExpanded ? (
+                              {expanded ? (
                                 <>
                                   <EyeOff className="h-3.5 w-3.5" />
-                                  <span>Hide PDF Preview</span>
+                                  <span>Hide Extracted Content</span>
                                 </>
                               ) : (
                                 <>
                                   <Eye className="h-3.5 w-3.5" />
-                                  <span>Preview PDF Document</span>
+                                  <span>View Extracted Content</span>
                                 </>
                               )}
                             </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {isPdf && pdfExpanded && (
-                        <div className={`p-3.5 app-radius-sm border space-y-2 ${surface.border} ${surface.panelMuted}`}>
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className={`font-semibold ${surface.textPrimary}`}>
-                              Readable Content Summary ({file.pageCount ? `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}` : 'PDF'})
-                            </span>
                             <a
                               href={file.previewUrl}
                               download={file.fileName}
-                              className="inline-flex items-center gap-1 font-medium accent-text hover:underline"
+                              className={`inline-flex items-center gap-1 font-medium hover:underline ${surface.textSecondary}`}
                             >
-                              <Download className="h-3 w-3" />
-                              <span>Download PDF</span>
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Download</span>
                             </a>
                           </div>
+                        </div>
+                      </div>
+
+                      {expanded && (
+                        <div className={`p-3 app-radius-sm border ${surface.border} ${surface.panelMuted}`}>
                           {file.textContent ? (
-                            <pre className={`text-[11px] leading-relaxed whitespace-pre-wrap break-words max-h-[220px] overflow-y-auto ${surface.textSecondary}`}>
+                            <pre
+                              className={`text-[11px] leading-relaxed whitespace-pre-wrap break-words max-h-[200px] overflow-y-auto ${surface.textSecondary}`}
+                            >
                               {file.textContent.slice(0, 2500)}
                             </pre>
                           ) : (
                             <p className={`text-xs ${surface.textMuted}`}>
-                              Scanned / image-based PDF attached safely ({formatBytes(file.sizeBytes)}). All details are checked automatically when you run the report.
+                              Visual / scanned file attached cleanly ({formatBytes(file.sizeBytes)}) and
+                              sent for compliance reading automatically.
                             </p>
                           )}
                         </div>
@@ -1549,134 +1575,159 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           )}
         </div>
 
-        {/* Instant Live Estimate Strip inside Data Entry Section */}
-        {liveInputPreview && (() => {
-          const previewPct = liveInputPreview.nocPercentage ?? 0;
-          const previewVerdict = liveInputPreview.nocVerdict || 'Needs Improvements';
-          const previewMeta = verdictMeta(previewVerdict);
-          const previewYesNo =
-            previewVerdict === 'Likely Eligible'
-              ? 'YES — Likely to Get NOC'
-              : previewVerdict === 'Not Eligible Yet'
-                ? 'NO — Not Eligible Yet'
-                : 'CONDITIONAL — Fix Gaps First';
-          return (
-            <div
-              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 app-radius-sm border ${previewMeta.border} ${surface.panelMuted}`}
-            >
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-                {previewMeta.icon}
-                <span className={`font-semibold ${surface.textPrimary}`}>
-                  Estimated NOC Chance:{' '}
-                  <span className={`tabular-nums text-sm font-bold ${previewMeta.text}`}>
-                    {previewPct}%
-                  </span>
-                </span>
-                <span className={`px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${previewMeta.badge}`}>
-                  {previewYesNo}
-                </span>
-                <span className={surface.textMuted}>
-                  {attachments.length > 0
-                    ? `${attachments.length} file${attachments.length > 1 ? 's' : ''} checked`
-                    : 'Data checked'}
-                  {' · '}
-                  {liveInputPreview.checks.filter((c) => c.status === 'Compliant').length} Passed,{' '}
-                  {liveInputPreview.checks.filter((c) => c.status === 'Gap').length} Gaps
-                </span>
-              </div>
+        {/* Optional Extra Specs */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <label className="space-y-1.5 lg:col-span-1">
+            <span className={`text-xs font-medium ${surface.textSecondary}`}>
+              Building / Industry Type
+            </span>
+            <input
+              type="text"
+              maxLength={120}
+              value={projectType}
+              onChange={(e) => setProjectType(e.target.value)}
+              placeholder="e.g. G+5 Commercial, Textile Unit"
+              className={`w-full px-3.5 py-2.5 text-sm app-radius-sm outline-none ${surface.input}`}
+            />
+          </label>
+          <label className="space-y-1.5 lg:col-span-2">
+            <div className="flex items-center justify-between">
+              <span className={`text-xs font-medium ${surface.textSecondary}`}>
+                Additional Project Measurements / Notes (Optional)
+              </span>
+              <span className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+                {submittedData.length} / 50,000
+              </span>
+            </div>
+            <textarea
+              value={submittedData}
+              onChange={(e) => setSubmittedData(e.target.value)}
+              rows={3}
+              maxLength={50000}
+              placeholder="Optional: building height, setbacks, staircases, fire tank, built-up area, green belt %, STP/ETP capacity, pH/BOD/COD/TSS, DG stack height..."
+              className={`w-full resize-y p-3 text-sm leading-relaxed app-radius-sm outline-none ${surface.input}`}
+            />
+          </label>
+        </div>
+
+        {/* File Ready Status Strip (no premature guess before full file read) */}
+        {(attachments.length > 0 || submittedData.trim().length > 0) && (
+          <div
+            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {loading ? (
+                <Loader2 className="h-4 w-4 animate-spin accent-text shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+              )}
+              <span className={`font-medium ${surface.textPrimary}`}>
+                {loading
+                  ? `Reading ${readingFileNames.length > 0 ? readingFileNames.join(', ') : 'your data'} for ${selectedState} · ${selectedBoardLabel}...`
+                  : attachments.length > 0
+                    ? `${attachments.length} file${attachments.length > 1 ? 's' : ''} ready — fast check strictly for ${selectedState} · ${selectedBoardLabel}.`
+                    : `Project details ready (${submittedData.trim().length} characters) — click Check for ${selectedState} · ${selectedBoardLabel}.`}
+              </span>
+            </div>
+            {report && !loading && (
               <button
                 type="button"
-                onClick={() => {
-                  if (!report) void executeCheck(undefined, true);
-                  else resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                }}
-                className="text-[11px] font-semibold accent-text hover:underline whitespace-nowrap shrink-0 text-left sm:text-right"
+                onClick={() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold accent-text hover:underline whitespace-nowrap shrink-0"
               >
-                See Full Answer ↓
+                <span>View Result</span>
+                <ArrowRight className="h-3 w-3" />
               </button>
-            </div>
-          );
-        })()}
+            )}
+          </div>
+        )}
 
         {/* Submit Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <span className={`text-xs ${surface.textMuted}`}>
-            Predicts whether you will get an NOC using official central &amp; {selectedState}{' '}
-            government authority limits (NBC Part 4 · MoEFCC EIA 2006 · CPCB Schedule VI).
+            Strictly shows only {selectedState} &amp; {selectedBoardLabel} data in seconds.
           </span>
           <button
             type="submit"
             disabled={loading}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             {loading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Reading &amp; Predicting NOC...</span>
+                <span>Checking Fast...</span>
               </>
             ) : (
               <>
                 <ClipboardCheck className="h-4 w-4" />
-                <span>Check NOC Eligibility &amp; Fixes</span>
+                <span>Check NOC Eligibility &amp; %</span>
               </>
             )}
           </button>
         </div>
       </form>
 
-      {/* Results View (formatted cleanly for both screen & Print/PDF) */}
-      {report && activeVerdict && activeVerdictMeta && (
+      {/* Fast Reading State */}
+      {loading && (
+        <section
+          ref={resultsRef}
+          className={`p-5 app-radius border flex items-center gap-3 scroll-mt-6 ${surface.panel} accent-border`}
+        >
+          <Loader2 className="h-5 w-5 animate-spin accent-text shrink-0" />
+          <div className="space-y-0.5">
+            <h2 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+              Evaluating {readingFileNames.length > 0 ? readingFileNames.join(', ') : 'Your Data'} in Seconds
+            </h2>
+            <p className={`text-xs ${surface.textSecondary}`}>
+              Checking strictly against {selectedState} · {selectedBoardLabel} limits.
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* Complete Verified Results View */}
+      {!loading && report && activeVerdict && activeVerdictMeta && (
         <div ref={resultsRef} className="print-report space-y-6 scroll-mt-6">
-          {/* NOC Eligibility Verdict Banner */}
-          <section
-            className={`p-6 app-radius space-y-4 border ${surface.panel} ${
-              report.scopeStatus === 'IN_SCOPE' ? activeVerdictMeta.border : ''
-            }`}
-          >
+          {/* 1. Primary NOC Verdict + Exact Percentage Card */}
+          <section className={`p-6 app-radius space-y-5 border ${surface.panel} ${activeVerdictMeta.border}`}>
             <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
               <div className="space-y-2 min-w-0">
-                <div className={`text-xs ${surface.textMuted}`}>
-                  {projectName || 'Client Submission'} · {selectedState} · Domain:{' '}
-                  {report.domain.toUpperCase()} · Readiness:{' '}
-                  <span className={`font-semibold ${readinessTone(report.readinessLevel)}`}>
-                    {report.readinessLevel}
+                <div className={`text-xs flex flex-wrap items-center gap-2 ${surface.textMuted}`}>
+                  <span>{projectName || (reportFileNames[0] ? reportFileNames[0] : 'Client Submission')}</span>
+                  <span>· {selectedState}</span>
+                  <span>· {report.domain.toUpperCase()}</span>
+                  {reportFileNames.length > 0 && (
+                    <span>· {reportFileNames.length} file{reportFileNames.length > 1 ? 's' : ''} read</span>
+                  )}
+                  <span className="inline-flex items-center gap-1 text-emerald-500 font-medium">
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>
+                      {readingMode === 'deep'
+                        ? 'Full file read complete'
+                        : readingMode === 'text'
+                          ? 'Extracted file text read'
+                          : 'Readable content evaluated'}
+                    </span>
                   </span>
                 </div>
 
-                {report.scopeStatus === 'IN_SCOPE' ? (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold app-radius-sm ${activeVerdictMeta.badge}`}
-                      >
-                        {activeVerdictMeta.icon}
-                        <span>{activeVerdict}</span>
-                      </span>
-                      <span className={`text-xs font-semibold ${activeVerdictMeta.text}`}>
-                        {activeVerdict === 'Likely Eligible'
-                          ? `Can you get NOC? YES — ${activePercentage}% Likely`
-                          : activeVerdict === 'Not Eligible Yet'
-                            ? `Can you get NOC? NO — ${activePercentage}% (Fix Gaps First)`
-                            : `Can you get NOC? CONDITIONAL — ${activePercentage}% (Improvements Needed)`}
-                      </span>
-                      {loading && (
-                        <span className={`inline-flex items-center gap-1 text-[11px] ${surface.textMuted}`}>
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                          <span>Refining answer from file details...</span>
-                        </span>
-                      )}
-                    </div>
-                    <h2
-                      className={`font-display text-2xl sm:text-[26px] font-semibold leading-snug ${surface.textPrimary}`}
-                    >
-                      {report.verdictHeadline || activeVerdictMeta.label}
-                    </h2>
-                  </>
-                ) : (
-                  <h2 className={`font-display text-2xl font-semibold ${surface.textPrimary}`}>
-                    Preliminary Review Ready
-                  </h2>
-                )}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold app-radius-sm ${activeVerdictMeta.badge}`}
+                  >
+                    {activeVerdictMeta.icon}
+                    <span>{activeVerdictMeta.label}</span>
+                  </span>
+                  <span className={`text-xs font-semibold tabular-nums ${pctTextColor}`}>
+                    {activePercentage}% Estimated NOC Chance
+                  </span>
+                </div>
+
+                <h2
+                  className={`font-display text-2xl sm:text-[26px] font-semibold leading-snug ${surface.textPrimary}`}
+                >
+                  {report.verdictHeadline || activeVerdictMeta.label}
+                </h2>
               </div>
 
               <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
@@ -1698,800 +1749,626 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handlePrintPdf}
+                  onClick={() => window.print()}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium app-radius-sm accent-bg"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  <span>Print / Save PDF</span>
+                  <span>Print / PDF</span>
                 </button>
               </div>
             </div>
 
-            {report.scopeStatus === 'IN_SCOPE' ? (
-              <div className="space-y-4 pt-3 border-t border-black/10 dark:border-white/10">
-                {/* 3-Part Instant Decision Summary: Can We Get NOC? · Percentage · Authority */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className={`p-3.5 app-radius-sm border space-y-1 ${activeVerdictMeta.border} ${surface.panelMuted}`}>
-                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
-                      Can We Get NOC?
-                    </div>
-                    <div className={`text-sm font-bold leading-snug ${activeVerdictMeta.text}`}>
-                      {yesNoShort}
-                    </div>
-                    <div className={`text-[11px] ${surface.textMuted}`}>
-                      {activeVerdict === 'Likely Eligible'
-                        ? 'Submitted values meet baseline limits.'
-                        : activeVerdict === 'Not Eligible Yet'
-                          ? 'Resolve flagged limit gaps before applying.'
-                          : 'Meet or add remaining parameters to raise score.'}
-                    </div>
-                  </div>
-                  <div className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}>
-                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
-                      Predicted NOC Percentage
-                    </div>
-                    <div className={`text-sm font-bold tabular-nums ${pctTextColor}`}>
-                      {activePercentage}% — {activeChanceLabel}
-                    </div>
-                    <div className={`text-[11px] tabular-nums ${surface.textMuted}`}>
-                      {activePotentialPct > activePercentage
-                        ? `Up to ${activePotentialPct}% after resolving flagged gaps`
-                        : 'Strong alignment with government baseline'}
-                    </div>
-                  </div>
-                  <div className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}>
-                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
-                      Issuing Authorities ({selectedState})
-                    </div>
-                    <div className={`text-xs font-semibold leading-snug ${surface.textPrimary}`}>
-                      {activeAuthorityGroups.map((g) =>
-                        g.key === 'fire'
-                          ? 'State Fire & Emergency Services'
-                          : g.key === 'environment'
-                            ? 'MoEFCC / SEIAA'
-                            : `CPCB / ${selectedState} PCB`
-                      ).join(' · ')}
-                    </div>
-                    <div className={`text-[11px] ${surface.textMuted}`}>
-                      NBC 2016 Part 4 · EIA 2006 · EPA Schedule VI
-                    </div>
-                  </div>
+            {/* 3-Column Instant Answer Strip */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className={`p-3.5 app-radius-sm border space-y-1 ${activeVerdictMeta.border} ${surface.panelMuted}`}>
+                <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                  Will You Get the NOC?
                 </div>
-
-                {/* Predicted NOC Approval Percentage Gauge */}
-                <div
-                  className={`flex flex-col sm:flex-row sm:items-center gap-5 p-4 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
-                >
-                  <div className="relative h-24 w-24 shrink-0 self-start sm:self-center">
-                    <svg viewBox="0 0 100 100" className="h-24 w-24 -rotate-90" aria-hidden="true">
-                      <circle
-                        cx="50"
-                        cy="50"
-                        r={ringRadius}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="9"
-                        className="opacity-15"
-                      />
-                      <circle
-                        cx="50"
-                        cy="50"
-                        r={ringRadius}
-                        fill="none"
-                        stroke={pctStrokeColor}
-                        strokeWidth="9"
-                        strokeLinecap="round"
-                        strokeDasharray={ringCircumference}
-                        strokeDashoffset={ringOffset}
-                      />
-                    </svg>
-                    <div className="absolute inset-0 flex flex-col items-center justify-center">
-                      <span className={`text-2xl font-bold tabular-nums leading-none ${pctTextColor}`}>
-                        {activePercentage}%
-                      </span>
-                      <span className={`text-[9px] uppercase tracking-wider mt-0.5 ${surface.textMuted}`}>
-                        NOC Chance
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex-1 min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <div className={`text-[11px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
-                          Predicted NOC Approval Percentage
-                        </div>
-                        <div className={`text-lg font-semibold ${pctTextColor}`}>
-                          {activePercentage}% — {activeChanceLabel}
-                        </div>
-                      </div>
-                      {activePotentialPct > activePercentage && (
-                        <div className={`text-xs font-medium tabular-nums ${surface.textPrimary}`}>
-                          After fixing gaps:{' '}
-                          <span className="text-emerald-500 font-semibold">
-                            up to {activePotentialPct}%
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="relative h-2 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
-                      <div
-                        className="h-full transition-all"
-                        style={{ width: `${activePercentage}%`, backgroundColor: pctStrokeColor }}
-                      />
-                    </div>
-
-                    <div className={`text-xs leading-relaxed ${surface.textMuted}`}>
-                      {activeScoreBreakdown}
-                    </div>
-                  </div>
+                <div className={`text-sm font-bold leading-snug ${activeVerdictMeta.text}`}>
+                  {activeVerdictMeta.label}
                 </div>
+                <div className={`text-[11px] ${surface.textMuted}`}>
+                  {activeVerdict === 'Likely Eligible'
+                    ? 'Provided values meet baseline government limits.'
+                    : activeVerdict === 'Not Eligible Yet'
+                      ? 'Shortfalls found below — fix listed items before applying.'
+                      : 'Add missing proofs or fix flagged areas to raise approval odds.'}
+                </div>
+              </div>
+              <div className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}>
+                <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                  NOC Approval Percentage
+                </div>
+                <div className={`text-sm font-bold tabular-nums ${pctTextColor}`}>
+                  {activePercentage}% — {activeChanceLabel}
+                </div>
+                <div className={`text-[11px] tabular-nums ${surface.textMuted}`}>
+                  {activePotentialPct > activePercentage
+                    ? `Up to ${activePotentialPct}% after completing listed improvements`
+                    : 'Strong alignment with government baseline'}
+                </div>
+              </div>
+              <div className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}>
+                <div className={`text-[10px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                  Selected Authority ({selectedState})
+                </div>
+                <div className={`text-xs font-semibold leading-snug ${surface.textPrimary}`}>
+                  {activeAuthorityGroups.map((g) => g.authority).join(' · ')}
+                </div>
+                <div className={`text-[11px] ${surface.textMuted}`}>
+                  {selectedBoardLabel}
+                </div>
+              </div>
+            </div>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs tabular-nums">
-                  <span className={surface.textMuted}>
-                    <span className={`font-semibold ${surface.textPrimary}`}>
-                      Government Authority Limits:
-                    </span>{' '}
-                    {report.authorityLimitsBasis ||
-                      `${selectedState} · BIS NBC 2016 Part 4 · MoEFCC EIA 2006 · CPCB EPA Schedule VI`}
+            {/* Percentage Ring Gauge & Scoring Bar */}
+            <div
+              className={`flex flex-col sm:flex-row sm:items-center gap-5 p-4 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
+            >
+              <div className="relative h-24 w-24 shrink-0 self-start sm:self-center">
+                <svg viewBox="0 0 100 100" className="h-24 w-24 -rotate-90" aria-hidden="true">
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r={ringRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="9"
+                    className="opacity-15"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r={ringRadius}
+                    fill="none"
+                    stroke={pctStrokeColor}
+                    strokeWidth="9"
+                    strokeLinecap="round"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringOffset}
+                  />
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center">
+                  <span className={`text-2xl font-bold tabular-nums leading-none ${pctTextColor}`}>
+                    {activePercentage}%
                   </span>
-                  {report.checks.length > 0 && (
-                    <span className="inline-flex items-center gap-2.5">
-                      <span className="text-emerald-500 font-medium">
-                        {report.checks.filter((c) => c.status === 'Compliant').length} Passed
-                      </span>
-                      <span className="text-rose-500 font-medium">
-                        {report.checks.filter((c) => c.status === 'Gap').length} Gaps
-                      </span>
-                      <span className="text-amber-500 font-medium">
-                        {report.checks.filter((c) => c.status === 'Missing').length} Missing
-                      </span>
-                    </span>
-                  )}
-                  {report.predictionConfidence && (
-                    <span className={surface.textMuted}>
-                      Confidence:{' '}
-                      <span className={`font-semibold ${surface.textPrimary}`}>
-                        {report.predictionConfidence}
-                      </span>
-                    </span>
+                  <span className={`text-[9px] uppercase tracking-wider mt-0.5 ${surface.textMuted}`}>
+                    NOC Chance
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex-1 min-w-0 space-y-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className={`text-base font-semibold ${pctTextColor}`}>
+                    {activePercentage}% — {activeChanceLabel}
+                  </div>
+                  {activePotentialPct > activePercentage && (
+                    <div className={`text-xs font-medium tabular-nums ${surface.textPrimary}`}>
+                      Potential after fixes:{' '}
+                      <span className="text-emerald-500 font-bold">up to {activePotentialPct}%</span>
+                    </div>
                   )}
                 </div>
-                {report.checks.length > 0 && (() => {
-                  const total = report.checks.length;
-                  const passedPct = (report.checks.filter((c) => c.status === 'Compliant').length / total) * 100;
-                  const gapPct = (report.checks.filter((c) => c.status === 'Gap').length / total) * 100;
-                  const reviewPct = (report.checks.filter((c) => c.status === 'Review').length / total) * 100;
-                  const missingPct = Math.max(0, 100 - passedPct - gapPct - reviewPct);
-                  return (
-                    <div
-                      className="flex h-2 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10"
-                      aria-label="Government limits compliance breakdown"
-                    >
-                      {passedPct > 0 && <div className="bg-emerald-500 h-full" style={{ width: `${passedPct}%` }} />}
-                      {gapPct > 0 && <div className="bg-rose-500 h-full" style={{ width: `${gapPct}%` }} />}
-                      {reviewPct > 0 && <div className="bg-sky-500 h-full" style={{ width: `${reviewPct}%` }} />}
-                      {missingPct > 0 && <div className="bg-amber-500/80 h-full" style={{ width: `${missingPct}%` }} />}
-                    </div>
-                  );
-                })()}
-                <p className={`text-sm leading-relaxed ${surface.textPrimary}`}>
-                  <span className={`text-xs font-semibold uppercase tracking-wide mr-2 ${surface.textMuted}`}>
-                    Prediction from Government Limits
-                  </span>
+                <div className="relative h-2 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
+                  <div
+                    className="h-full transition-all"
+                    style={{ width: `${activePercentage}%`, backgroundColor: pctStrokeColor }}
+                  />
+                </div>
+                <div className={`text-xs leading-relaxed ${surface.textMuted}`}>
+                  {activeScoreBreakdown}
+                </div>
+                <p className={`text-sm leading-relaxed pt-1 ${surface.textPrimary}`}>
                   {report.verdictExplanation || report.summary}
                 </p>
-                {report.summary &&
-                  report.verdictExplanation &&
-                  report.summary.trim() !== report.verdictExplanation.trim() && (
-                    <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
-                      {report.summary}
-                    </p>
-                  )}
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Reasons Why You May Not Get NOC (Explicit Reasons Panel) */}
+          <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="space-y-0.5">
+                <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                  {activeVerdict === 'Likely Eligible' && reasonsForNotGettingNoc.length === 0
+                    ? 'Why Your Submission Passes Baseline Checks'
+                    : 'Reasons for Not Getting or Delaying the NOC'}
+                </h3>
+                <p className={`text-xs ${surface.textMuted}`}>
+                  Clear explanation of every shortfall, non-compliance, or missing proof flagged against official limits.
+                </p>
+              </div>
+              {reasonsForNotGettingNoc.length > 0 && (
+                <span className={`text-xs font-semibold tabular-nums ${activeVerdictMeta.text}`}>
+                  {reasonsForNotGettingNoc.length} item{reasonsForNotGettingNoc.length > 1 ? 's' : ''} to address
+                </span>
+              )}
+            </div>
+
+            {reasonsForNotGettingNoc.length === 0 ? (
+              <div className={`flex items-start gap-3 p-4 app-radius-sm border border-emerald-500/30 ${surface.panelMuted}`}>
+                <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
+                <p className={`text-sm leading-relaxed ${surface.textPrimary}`}>
+                  No limit breaches were detected from the readable data provided. Keep signed
+                  architectural drawings, test reports, and on-site equipment ready for final
+                  authority inspection.
+                </p>
               </div>
             ) : (
-              <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>{report.summary}</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {reasonsForNotGettingNoc.map((reason, idx) => (
+                  <div
+                    key={`${reason.title}-${idx}`}
+                    className={`p-4 app-radius-sm border space-y-1.5 ${
+                      reason.severity === 'High'
+                        ? 'border-rose-500/35'
+                        : reason.severity === 'Medium'
+                          ? 'border-amber-500/35'
+                          : surface.border
+                    } ${surface.panelMuted}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-[11px] font-semibold uppercase tracking-wide ${
+                          reason.severity === 'High'
+                            ? 'text-rose-500'
+                            : reason.severity === 'Medium'
+                              ? 'text-amber-500'
+                              : 'text-sky-500'
+                        }`}
+                      >
+                        {reason.severity === 'High'
+                          ? 'Rejection Risk'
+                          : reason.severity === 'Medium'
+                            ? 'Clarification / Delay Risk'
+                            : 'Needs Confirmation'}
+                      </span>
+                      {reason.standard && (
+                        <span className={`text-[10px] truncate max-w-[180px] ${surface.textMuted}`}>
+                          {reason.standard}
+                        </span>
+                      )}
+                    </div>
+                    <div className={`text-sm font-semibold ${surface.textPrimary}`}>
+                      {reason.title}
+                    </div>
+                    <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
+                      {reason.detail}
+                    </p>
+                  </div>
+                ))}
+              </div>
             )}
           </section>
 
-          {report.scopeStatus === 'IN_SCOPE' && (
-            <>
-              {/* All Extracted Details from Uploaded Files & Submission */}
-              {report.extractedDetails && report.extractedDetails.length > 0 && (
-                <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div>
-                      <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                        All Details Read from Your Uploaded Files &amp; Data
-                      </h3>
-                      <p className={`text-xs ${surface.textMuted}`}>
-                        Every specification, measurement, test reading, reference number, and date
-                        extracted from your submission.
-                      </p>
-                    </div>
-                    <span className={`text-xs tabular-nums ${surface.textMuted}`}>
-                      {report.extractedDetails.length} detail
-                      {report.extractedDetails.length > 1 ? 's' : ''} extracted
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {report.extractedDetails.map((detail, idx) => (
-                      <div
-                        key={`${detail.label}-${idx}`}
-                        className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span
-                            className={`text-[11px] font-medium uppercase tracking-wide ${surface.textMuted}`}
-                          >
-                            {detail.label}
-                          </span>
-                          {detail.source && (
-                            <span
-                              className={`text-[10px] truncate max-w-[130px] ${surface.textMuted}`}
-                              title={detail.source}
-                            >
-                              {detail.source}
-                            </span>
-                          )}
+          {/* 3. Selected State & Control Board Verdict(s) */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+              <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                {domain === 'all'
+                  ? `All Three Departments — ${selectedState}`
+                  : `${deptMeta(domain).title} — ${selectedState} Only`}
+              </h3>
+              <span className={`text-xs ${surface.textMuted}`}>
+                Selected State &amp; Control Board Result
+              </span>
+            </div>
+            <div
+              className={`grid gap-4 items-stretch ${
+                activeDeptKeys.length === 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'
+              }`}
+            >
+              {normalizedScopedVerdicts.map((dv) => {
+                const dInfo = deptMeta(dv.department);
+                const vInfo = verdictMeta(dv.verdict);
+                const authInfo = threeDeptAuthorities[dv.department];
+                const deptPct =
+                  dv.nocPercentage ??
+                  activeScore?.departmentPercentages[dv.department] ??
+                  (dv.verdict === 'Likely Eligible'
+                    ? 84
+                    : dv.verdict === 'Not Eligible Yet'
+                      ? 28
+                      : dv.verdict === 'Needs Improvements'
+                        ? 54
+                        : 32);
+                const deptBarColor =
+                  deptPct >= 80
+                    ? '#10b981'
+                    : deptPct >= 60
+                      ? '#0ea5e9'
+                      : deptPct >= 40
+                        ? '#f59e0b'
+                        : '#f43f5e';
+                const deptYesNo =
+                  dv.verdict === 'Likely Eligible'
+                    ? 'YES'
+                    : dv.verdict === 'Not Eligible Yet'
+                      ? 'NO'
+                      : 'CONDITIONAL';
+                return (
+                  <div
+                    key={dv.department}
+                    className={`p-5 app-radius border flex flex-col justify-between gap-3 ${surface.panel} ${vInfo.border}`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {dInfo.icon}
+                          <h4 className={`text-sm font-semibold leading-snug ${surface.textPrimary}`}>
+                            {dInfo.title}
+                          </h4>
                         </div>
-                        <div className={`text-sm font-medium break-words ${surface.textPrimary}`}>
-                          {detail.value}
-                        </div>
+                        <span className={`text-base font-bold tabular-nums shrink-0 ${vInfo.text}`}>
+                          {deptPct}%
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                </section>
-              )}
 
-              {/* Uploaded PDF / Photo Reference Gallery (when files are active in memory) */}
-              {attachments.some((item) => reportFileNames.includes(item.fileName)) && (
-                <section className={`no-print p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                    Uploaded Document &amp; Photo Reference (
-                    {attachments.filter((item) => reportFileNames.includes(item.fileName)).length})
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {attachments
-                      .filter((item) => reportFileNames.includes(item.fileName))
-                      .map((file) => {
-                        const isPdf = file.mimeType === 'application/pdf';
-                        const pdfExpanded = openPdfIds.includes(`report-${file.id}`);
-                        return (
-                          <div
-                            key={file.id}
-                            className={`p-3.5 app-radius-sm border space-y-2.5 ${surface.border} ${surface.panelMuted}`}
-                          >
-                            {file.isImage ? (
-                              <>
-                                <img
-                                  src={file.previewUrl}
-                                  alt={file.fileName}
-                                  className={`w-full max-h-[260px] object-contain app-radius-sm border bg-white/5 ${surface.border}`}
-                                />
-                                <div className="flex items-center justify-between gap-2 text-[11px]">
-                                  <span className={`font-medium truncate ${surface.textPrimary}`}>
-                                    {file.fileName}
-                                  </span>
-                                  <span className={`tabular-nums shrink-0 ${surface.textMuted}`}>
-                                    {formatBytes(file.sizeBytes)}
-                                    {file.dimensions ? ` · ${file.dimensions}` : ''}
-                                  </span>
-                                </div>
-                              </>
-                            ) : (
-                              <>
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <FileText className="h-4 w-4 accent-text shrink-0" />
-                                    <span
-                                      className={`text-xs font-semibold truncate ${surface.textPrimary}`}
-                                    >
-                                      {file.fileName}
-                                    </span>
-                                  </div>
-                                  {isPdf && (
-                                    <button
-                                      type="button"
-                                      onClick={() => togglePdfPreview(`report-${file.id}`)}
-                                      className="text-[11px] font-medium accent-text hover:underline shrink-0"
-                                    >
-                                      {pdfExpanded ? 'Hide PDF' : 'View PDF'}
-                                    </button>
-                                  )}
-                                </div>
-                                <div className={`text-[11px] tabular-nums ${surface.textMuted}`}>
-                                  {formatBytes(file.sizeBytes)}
-                                  {file.pageCount
-                                    ? ` · ${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`
-                                    : ''}
-                                  {' · '}
-                                  {formatFileDate(file.lastModified)}
-                                </div>
-                                {isPdf && pdfExpanded && (
-                                  <div className={`p-3 app-radius-sm border space-y-2 ${surface.border} ${surface.panel}`}>
-                                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                                      <span className={`font-semibold ${surface.textPrimary}`}>
-                                        PDF Details &amp; Readable Text
-                                      </span>
-                                      <a
-                                        href={file.previewUrl}
-                                        download={file.fileName}
-                                        className="inline-flex items-center gap-1 font-medium accent-text hover:underline"
-                                      >
-                                        <Download className="h-3 w-3" />
-                                        <span>Download</span>
-                                      </a>
-                                    </div>
-                                    <p className={`text-[11px] whitespace-pre-wrap break-words max-h-[180px] overflow-y-auto ${surface.textSecondary}`}>
-                                      {file.textContent
-                                        ? file.textContent.slice(0, 1800)
-                                        : `Scanned PDF (${formatBytes(file.sizeBytes)}) attached safely and included in the report.`}
-                                    </p>
-                                  </div>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        );
-                      })}
-                  </div>
-                </section>
-              )}
-
-              {/* All Three Departments — NOC Status (State Authority + Central Board) */}
-              {normalizedThreeDeptVerdicts.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
-                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                      All Three Departments — {selectedState} State Authority &amp; Central Board
-                    </h3>
-                    <span className={`text-xs ${surface.textMuted}`}>
-                      Exact NOC % · Whether Eligible · Where to Improve
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
-                    {normalizedThreeDeptVerdicts.map((dv) => {
-                      const dInfo = deptMeta(dv.department);
-                      const vInfo = verdictMeta(dv.verdict);
-                      const authInfo = threeDeptAuthorities[dv.department];
-                      const deptPct =
-                        dv.nocPercentage ??
-                        activeScore?.departmentPercentages[dv.department] ??
-                        (dv.verdict === 'Likely Eligible'
-                          ? 84
-                          : dv.verdict === 'Not Eligible Yet'
-                            ? 28
-                            : dv.verdict === 'Needs Improvements'
-                              ? 54
-                              : 32);
-                      const deptBarColor =
-                        deptPct >= 80
-                          ? '#10b981'
-                          : deptPct >= 60
-                            ? '#0ea5e9'
-                            : deptPct >= 40
-                              ? '#f59e0b'
-                              : '#f43f5e';
-                      const deptYesNo =
-                        dv.verdict === 'Likely Eligible'
-                          ? 'YES'
-                          : dv.verdict === 'Not Eligible Yet'
-                            ? 'NO'
-                            : 'CONDITIONAL';
-                      return (
-                        <div
-                          key={dv.department}
-                          className={`p-5 app-radius border flex flex-col justify-between gap-3 ${surface.panel} ${vInfo.border}`}
-                        >
-                          <div className="space-y-3">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                {dInfo.icon}
-                                <h4
-                                  className={`text-sm font-semibold leading-snug ${surface.textPrimary}`}
-                                >
-                                  {dInfo.title}
-                                </h4>
-                              </div>
-                              <span
-                                className={`text-base font-bold tabular-nums shrink-0 ${vInfo.text}`}
-                              >
-                                {deptPct}%
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${vInfo.badge}`}
-                              >
-                                {vInfo.icon}
-                                <span>{deptYesNo} · {dv.verdict}</span>
-                              </span>
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
-                              <div
-                                className="h-full"
-                                style={{ width: `${deptPct}%`, backgroundColor: deptBarColor }}
-                              />
-                            </div>
-                            <div className={`text-[11px] space-y-1 p-2.5 app-radius-sm border ${surface.border} ${surface.panelMuted}`}>
-                              <div>
-                                <span className={`font-semibold ${surface.textPrimary}`}>State Authority: </span>
-                                <a
-                                  href={authInfo.stateUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="accent-text hover:underline"
-                                >
-                                  {authInfo.stateName}
-                                </a>
-                              </div>
-                              <div>
-                                <span className={`font-semibold ${surface.textPrimary}`}>Central Board: </span>
-                                <a
-                                  href={authInfo.centralUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="hover:underline"
-                                >
-                                  {authInfo.centralName}
-                                </a>
-                              </div>
-                              <div className={surface.textMuted}>
-                                Norm: {authInfo.norm}
-                              </div>
-                            </div>
-                            <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
-                              {dv.answer}
-                            </p>
-                          </div>
-                          {dv.topImprovement && (
-                            <div
-                              className={`pt-2.5 border-t text-xs leading-relaxed ${surface.border}`}
-                            >
-                              <span className="font-semibold accent-text block mb-0.5">
-                                Area to improve to get NOC
-                              </span>
-                              <span className={surface.textPrimary}>{dv.topImprovement}</span>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              {/* What to Improve to Get Your NOC (+ Estimated % Gain) */}
-              {(activeImprovements.length > 0 || improvementGains.length > 0) && (
-                <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                        Where to Improve to Increase Your NOC Percentage
-                      </h3>
-                      <p className={`text-xs ${surface.textMuted}`}>
-                        Priority areas based on {selectedState} State Authority and Central Board standards, ranked by estimated score gain.
-                      </p>
-                    </div>
-                    {activePotentialPct > activePercentage && (
-                      <span className="text-xs font-semibold tabular-nums text-emerald-500">
-                        Current {activePercentage}% → Potential up to {activePotentialPct}%
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold app-radius-sm ${vInfo.badge}`}
+                      >
+                        {vInfo.icon}
+                        <span>{deptYesNo} · {dv.verdict}</span>
                       </span>
+
+                      <div className="h-1.5 w-full overflow-hidden app-radius-sm bg-black/10 dark:bg-white/10">
+                        <div
+                          className="h-full"
+                          style={{ width: `${deptPct}%`, backgroundColor: deptBarColor }}
+                        />
+                      </div>
+
+                      <div className={`text-[11px] space-y-1 p-2.5 app-radius-sm border ${surface.border} ${surface.panelMuted}`}>
+                        <div>
+                          <span className={`font-semibold ${surface.textPrimary}`}>
+                            {isNationalBaseline ? 'Central Board: ' : `${selectedState} Authority: `}
+                          </span>
+                          <a
+                            href={isNationalBaseline ? authInfo.centralUrl : authInfo.stateUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="accent-text hover:underline"
+                          >
+                            {isNationalBaseline ? authInfo.centralName : authInfo.stateName}
+                          </a>
+                        </div>
+                        <div className={surface.textMuted}>Norm: {authInfo.norm}</div>
+                      </div>
+
+                      <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>{dv.answer}</p>
+                    </div>
+
+                    {dv.topImprovement && (
+                      <div className={`pt-2.5 border-t text-xs leading-relaxed ${surface.border}`}>
+                        <span className="font-semibold accent-text block mb-0.5">
+                          Improvement area to get NOC
+                        </span>
+                        <span className={surface.textPrimary}>{dv.topImprovement}</span>
+                      </div>
                     )}
                   </div>
+                );
+              })}
+            </div>
+          </section>
 
-                  {improvementGains.length > 0 && (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse text-xs">
-                        <thead>
-                          <tr className={`border-b ${surface.border} ${surface.textMuted}`}>
-                            <th className="py-2 pr-4 font-medium">Area to Improve</th>
-                            <th className="py-2 pr-4 font-medium">Your Value</th>
-                            <th className="py-2 pr-4 font-medium">Target Authority Limit</th>
-                            <th className="py-2 font-medium text-right whitespace-nowrap">Est. Lift</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                          {improvementGains.map((g, idx) => (
-                            <tr key={`${g.item.parameter}-${idx}`} className="align-top">
-                              <td className={`py-2.5 pr-4 font-medium ${surface.textPrimary}`}>
-                                {g.item.parameter}
-                                <span className={`block text-[11px] font-normal ${surface.textMuted}`}>
-                                  {g.item.reference}
-                                </span>
-                              </td>
-                              <td className={`py-2.5 pr-4 tabular-nums ${surface.textSecondary}`}>
-                                {g.item.submittedValue}
-                              </td>
-                              <td className={`py-2.5 pr-4 tabular-nums ${surface.textSecondary}`}>
-                                {g.item.governmentStandard}
-                              </td>
-                              <td className="py-2.5 text-right whitespace-nowrap font-bold tabular-nums text-emerald-500">
-                                +{g.gainPct}%
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
+          {/* 4. Improvement Areas Ranked by Estimated % Lift */}
+          {(activeImprovements.length > 0 || improvementGains.length > 0) && (
+            <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                    What Can Be Improved to Get Your NOC
+                  </h3>
+                  <p className={`text-xs ${surface.textMuted}`}>
+                    Ranked by estimated NOC percentage gain strictly for {selectedState} · {selectedBoardLabel}.
+                  </p>
+                </div>
+                {activePotentialPct > activePercentage && (
+                  <span className="text-xs font-semibold tabular-nums text-emerald-500">
+                    Current {activePercentage}% → Up to {activePotentialPct}%
+                  </span>
+                )}
+              </div>
 
-                  {activeImprovements.length > 0 && (
-                    <ol className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                      {activeImprovements.map((item, idx) => (
-                        <li
-                          key={idx}
-                          className={`flex items-start gap-3 p-3.5 app-radius-sm text-sm ${surface.panelMuted}`}
-                        >
-                          <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-[11px] font-semibold app-radius-sm accent-bg tabular-nums">
-                            {idx + 1}
-                          </span>
-                          <span className={`leading-relaxed ${surface.textPrimary}`}>{item}</span>
-                        </li>
+              {improvementGains.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className={`border-b ${surface.border} ${surface.textMuted}`}>
+                        <th className="py-2 pr-4 font-medium">Improvement Area</th>
+                        <th className="py-2 pr-4 font-medium">Current Value</th>
+                        <th className="py-2 pr-4 font-medium">Target Standard Limit</th>
+                        <th className="py-2 font-medium text-right whitespace-nowrap">Est. Lift</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                      {improvementGains.map((g, idx) => (
+                        <tr key={`${g.item.parameter}-${idx}`} className="align-top">
+                          <td className={`py-2.5 pr-4 font-medium ${surface.textPrimary}`}>
+                            {g.item.parameter}
+                            <span className={`block text-[11px] font-normal ${surface.textMuted}`}>
+                              {g.item.reference}
+                            </span>
+                          </td>
+                          <td className={`py-2.5 pr-4 tabular-nums ${surface.textSecondary}`}>
+                            {g.item.submittedValue}
+                          </td>
+                          <td className={`py-2.5 pr-4 tabular-nums ${surface.textSecondary}`}>
+                            {g.item.governmentStandard}
+                          </td>
+                          <td className="py-2.5 text-right whitespace-nowrap font-bold tabular-nums text-emerald-500">
+                            +{g.gainPct}%
+                          </td>
+                        </tr>
                       ))}
-                    </ol>
-                  )}
-                </section>
+                    </tbody>
+                  </table>
+                </div>
               )}
 
-              {/* Standards Comparison Table */}
-              {report.checks.length > 0 && (
-                <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <div className="space-y-0.5">
-                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                      Your Details vs. Government Standard Limits &amp; Authority
-                    </h3>
-                    <p className={`text-xs ${surface.textMuted}`}>
-                      Direct comparison of details provided in your file/submission against official {selectedState} &amp; central authority limits.
-                    </p>
+              {activeImprovements.length > 0 && (
+                <ol className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  {activeImprovements.map((item, idx) => (
+                    <li
+                      key={idx}
+                      className={`flex items-start gap-3 p-3.5 app-radius-sm text-sm ${surface.panelMuted}`}
+                    >
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-[11px] font-semibold app-radius-sm accent-bg tabular-nums">
+                        {idx + 1}
+                      </span>
+                      <span className={`leading-relaxed ${surface.textPrimary}`}>{item}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
+
+          {/* 5. All Details Read from Uploaded Files */}
+          {report.extractedDetails && report.extractedDetails.length > 0 && (
+            <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                    Details Read from Your Uploaded Files &amp; Data
+                  </h3>
+                  <p className={`text-xs ${surface.textMuted}`}>
+                    Every measurement, test value, reference number, and specification detected.
+                  </p>
+                </div>
+                <span className={`text-xs tabular-nums ${surface.textMuted}`}>
+                  {report.extractedDetails.length} item{report.extractedDetails.length > 1 ? 's' : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {report.extractedDetails.map((detail, idx) => (
+                  <div
+                    key={`${detail.label}-${idx}`}
+                    className={`p-3.5 app-radius-sm border space-y-1 ${surface.border} ${surface.panelMuted}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className={`text-[11px] font-medium uppercase tracking-wide ${surface.textMuted}`}>
+                        {detail.label}
+                      </span>
+                      {detail.source && (
+                        <span
+                          className={`text-[10px] truncate max-w-[120px] ${surface.textMuted}`}
+                          title={detail.source}
+                        >
+                          {detail.source}
+                        </span>
+                      )}
+                    </div>
+                    <div className={`text-sm font-medium break-words ${surface.textPrimary}`}>
+                      {detail.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* 6. Parameter Comparison Table */}
+          {displayedChecks.length > 0 && (
+            <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
+              <div className="space-y-0.5">
+                <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                  Your Details vs. {selectedState} · {selectedBoardLabel} Limits
+                </h3>
+                <p className={`text-xs ${surface.textMuted}`}>
+                  Direct comparison used to determine eligibility and calculate your NOC percentage.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className={`border-b text-xs ${surface.border} ${surface.textMuted}`}>
+                      <th className="py-2.5 pr-4 font-medium">Parameter</th>
+                      <th className="py-2.5 pr-4 font-medium">Your Provided Detail</th>
+                      <th className="py-2.5 pr-4 font-medium">Official Government Limit</th>
+                      <th className="py-2.5 pr-4 font-medium">Status</th>
+                      <th className="py-2.5 font-medium">Authority / Standard</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                    {displayedChecks.map((item, idx) => {
+                      const tone = statusTone(item.status);
+                      return (
+                        <tr key={`${item.parameter}-${idx}`} className="align-top">
+                          <td className={`py-3 pr-4 font-medium ${surface.textPrimary}`}>
+                            {item.parameter}
+                          </td>
+                          <td className={`py-3 pr-4 tabular-nums ${surface.textSecondary}`}>
+                            {item.submittedValue}
+                          </td>
+                          <td className={`py-3 pr-4 tabular-nums ${surface.textSecondary}`}>
+                            {item.governmentStandard}
+                          </td>
+                          <td className="py-3 pr-4 whitespace-nowrap">
+                            <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${tone.text}`}>
+                              {tone.icon}
+                              <span>{tone.label}</span>
+                            </span>
+                          </td>
+                          <td className={`py-3 text-xs ${surface.textMuted}`}>{item.reference}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* 7. Checkable Revision Sheet & Pre-Filing Checklist */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <section className={`lg:col-span-7 p-6 app-radius space-y-4 ${surface.panel}`}>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                  Suggested Modifications Checklist
+                </h3>
+                {report.suggestions.length > 0 && (
+                  <span className={`text-xs tabular-nums ${surface.textMuted}`}>
+                    {appliedFixes.length} / {report.suggestions.length} done
+                  </span>
+                )}
+              </div>
+              {report.suggestions.length === 0 ? (
+                <p className={`text-sm ${surface.textMuted}`}>
+                  No mandatory modifications suggested based on the provided values.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {report.suggestions.map((sug, idx) => {
+                    const checked = appliedFixes.includes(idx);
+                    return (
+                      <div
+                        key={idx}
+                        className={`p-4 app-radius-sm space-y-2 transition-opacity ${surface.panelMuted} ${
+                          checked ? 'opacity-75' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleFix(idx)}
+                            aria-label={checked ? 'Unmark fix complete' : 'Mark fix complete'}
+                            className={`no-print mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
+                              checked ? 'accent-bg border-transparent' : surface.border
+                            }`}
+                          >
+                            {checked && <Check className="h-3 w-3" />}
+                          </button>
+                          <div className="flex-1 min-w-0 space-y-1.5">
+                            <div
+                              className={`text-sm font-semibold ${
+                                checked ? `line-through ${surface.textMuted}` : surface.textPrimary
+                              }`}
+                            >
+                              {sug.field}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                              <div>
+                                <span className={`block ${surface.textMuted}`}>Current</span>
+                                <span className={`tabular-nums ${surface.textSecondary}`}>{sug.currentValue}</span>
+                              </div>
+                              <div>
+                                <span className="block accent-text font-medium">Recommended</span>
+                                <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                  {sug.suggestedModification}
+                                </span>
+                              </div>
+                            </div>
+                            <p className={`text-xs pt-1 border-t ${surface.border} ${surface.textMuted}`}>
+                              {sug.rationale}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className={`lg:col-span-5 p-6 app-radius space-y-3 ${surface.panel}`}>
+              <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                Pre-Filing Document Checklist
+              </h3>
+              <ul className="space-y-2.5 text-sm">
+                {report.checklist.map((item, idx) => (
+                  <li
+                    key={idx}
+                    className={`flex items-start gap-2.5 p-3 app-radius-sm ${surface.panelMuted} ${surface.textSecondary}`}
+                  >
+                    <CheckCircle2 className="h-4 w-4 accent-text shrink-0 mt-0.5" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+
+          {/* 8. Official Government Authority Limits Reference */}
+          <section className={`p-6 app-radius space-y-5 ${surface.panel}`}>
+            <div className="space-y-0.5">
+              <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                Official Government Limits &amp; Issuing Authorities ({selectedState})
+              </h3>
+              <p className={`text-xs ${surface.textMuted}`}>
+                Statutory thresholds referenced for this NOC eligibility check and percentage score.
+              </p>
+            </div>
+            <div className="space-y-5">
+              {activeAuthorityGroups.map((group) => (
+                <div key={group.key} className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {deptMeta(group.key).icon}
+                    <span className={`text-sm font-semibold ${surface.textPrimary}`}>
+                      {deptMeta(group.key).title}
+                    </span>
+                    <span className={`text-xs ${surface.textMuted}`}>
+                      — {group.authority}
+                    </span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-sm">
+                    <table className="w-full text-left border-collapse text-xs">
                       <thead>
-                        <tr className={`border-b text-xs ${surface.border} ${surface.textMuted}`}>
-                          <th className="py-2.5 pr-4 font-medium">Parameter</th>
-                          <th className="py-2.5 pr-4 font-medium">Your Provided Detail</th>
-                          <th className="py-2.5 pr-4 font-medium">Official Government Limit</th>
-                          <th className="py-2.5 pr-4 font-medium">Status</th>
-                          <th className="py-2.5 font-medium">Authority / Standard</th>
+                        <tr className={`border-b ${surface.border} ${surface.textMuted}`}>
+                          <th className="py-2 pr-4 font-medium w-[24%]">Parameter</th>
+                          <th className="py-2 pr-4 font-medium w-[52%]">Official Limit</th>
+                          <th className="py-2 font-medium w-[24%]">Act / Code</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                        {report.checks.map((item, idx) => {
-                          const tone = statusTone(item.status);
-                          return (
-                            <tr key={`${item.parameter}-${idx}`} className="align-top">
-                              <td className={`py-3 pr-4 font-medium ${surface.textPrimary}`}>
-                                {item.parameter}
-                              </td>
-                              <td className={`py-3 pr-4 tabular-nums ${surface.textSecondary}`}>
-                                {item.submittedValue}
-                              </td>
-                              <td className={`py-3 pr-4 tabular-nums ${surface.textSecondary}`}>
-                                {item.governmentStandard}
-                              </td>
-                              <td className="py-3 pr-4 whitespace-nowrap">
-                                <span
-                                  className={`inline-flex items-center gap-1.5 text-xs font-medium ${tone.text}`}
-                                >
-                                  {tone.icon}
-                                  <span>{tone.label}</span>
-                                </span>
-                              </td>
-                              <td className={`py-3 text-xs ${surface.textMuted}`}>
-                                {item.reference}
-                              </td>
-                            </tr>
-                          );
-                        })}
+                        {group.limits.map((lim) => (
+                          <tr key={lim.id} className="align-top">
+                            <td className={`py-2 pr-4 font-medium ${surface.textPrimary}`}>
+                              {lim.parameter}
+                            </td>
+                            <td className={`py-2 pr-4 tabular-nums ${surface.textSecondary}`}>
+                              {lim.limitText}
+                            </td>
+                            <td className={`py-2 ${surface.textMuted}`}>{lim.reference}</td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
-                </section>
-              )}
-
-              {/* Official Government Authority Limits Reference */}
-              <section className={`p-6 app-radius space-y-5 ${surface.panel}`}>
-                <div className="space-y-0.5">
-                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                    Official Government Limits &amp; Issuing Authorities ({selectedState})
-                  </h3>
-                  <p className={`text-xs ${surface.textMuted}`}>
-                    Standard thresholds enforced by Fire, Environment, and Pollution Control authorities used to calculate your NOC percentage.
-                  </p>
                 </div>
-                <div className="space-y-5">
-                  {activeAuthorityGroups.map((group) => (
-                    <div key={group.key} className="space-y-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {deptMeta(group.key).icon}
-                        <span className={`text-sm font-semibold ${surface.textPrimary}`}>
-                          {deptMeta(group.key).title}
-                        </span>
-                        <span className={`text-xs ${surface.textMuted}`}>
-                          — Issuing Authority: {group.authority}
-                        </span>
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className={`border-b ${surface.border} ${surface.textMuted}`}>
-                              <th className="py-2 pr-4 font-medium w-[24%]">Parameter</th>
-                              <th className="py-2 pr-4 font-medium w-[52%]">Official Government Limit</th>
-                              <th className="py-2 font-medium w-[24%]">Act / Code Reference</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                            {group.limits.map((lim) => (
-                              <tr key={lim.id} className="align-top">
-                                <td className={`py-2 pr-4 font-medium ${surface.textPrimary}`}>
-                                  {lim.parameter}
-                                </td>
-                                <td className={`py-2 pr-4 tabular-nums ${surface.textSecondary}`}>
-                                  {lim.limitText}
-                                </td>
-                                <td className={`py-2 ${surface.textMuted}`}>
-                                  {lim.reference}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
+              ))}
+            </div>
+          </section>
 
-              {/* Flaws & Checkable Data Modification Sheet */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                <section className={`lg:col-span-5 p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                    Flaws &amp; Rule Changes Detected
-                  </h3>
-                  {report.flawsAndChanges.length === 0 ? (
-                    <p className={`text-sm ${surface.textMuted}`}>
-                      No major flaws flagged from the submitted details.
-                    </p>
-                  ) : (
-                    <div className="space-y-3">
-                      {report.flawsAndChanges.map((flaw, idx) => (
-                        <div key={idx} className={`p-4 app-radius-sm space-y-1 ${surface.panelMuted}`}>
-                          <div
-                            className={`text-xs font-semibold ${
-                              flaw.severity === 'High'
-                                ? 'text-rose-500'
-                                : flaw.severity === 'Medium'
-                                  ? 'text-amber-500'
-                                  : surface.textMuted
-                            }`}
-                          >
-                            {flaw.severity} Priority
-                          </div>
-                          <div className={`text-sm font-medium ${surface.textPrimary}`}>
-                            {flaw.issue}
-                          </div>
-                          <p className={`text-xs leading-relaxed ${surface.textSecondary}`}>
-                            {flaw.impact}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                <section className={`lg:col-span-7 p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                      Revision Checklist &amp; Suggested Fixes
-                    </h3>
-                    {report.suggestions.length > 0 && (
-                      <span className={`text-xs tabular-nums ${surface.textMuted}`}>
-                        {appliedFixes.length} / {report.suggestions.length} done
-                      </span>
-                    )}
-                  </div>
-
-                  {report.suggestions.length === 0 ? (
-                    <p className={`text-sm ${surface.textMuted}`}>
-                      No revisions suggested based on the provided values.
-                    </p>
-                  ) : (
-                    <div className="space-y-3">
-                      {report.suggestions.map((sug, idx) => {
-                        const checked = appliedFixes.includes(idx);
-                        return (
-                          <div
-                            key={idx}
-                            className={`p-4 app-radius-sm space-y-2 transition-opacity ${surface.panelMuted} ${
-                              checked ? 'opacity-75' : ''
-                            }`}
-                          >
-                            <div className="flex items-start gap-3">
-                              <button
-                                type="button"
-                                onClick={() => toggleFix(idx)}
-                                aria-label={checked ? 'Unmark revision complete' : 'Mark revision complete'}
-                                className={`no-print mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
-                                  checked ? 'accent-bg border-transparent' : surface.border
-                                }`}
-                              >
-                                {checked && <Check className="h-3 w-3" />}
-                              </button>
-                              <div className="flex-1 space-y-2 min-w-0">
-                                <div
-                                  className={`text-sm font-semibold ${
-                                    checked
-                                      ? `line-through ${surface.textMuted}`
-                                      : surface.textPrimary
-                                  }`}
-                                >
-                                  {sug.field}
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                                  <div>
-                                    <span className={`block mb-0.5 ${surface.textMuted}`}>
-                                      Current
-                                    </span>
-                                    <span className={`tabular-nums ${surface.textSecondary}`}>
-                                      {sug.currentValue}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="block mb-0.5 accent-text font-medium">
-                                      Recommended Change
-                                    </span>
-                                    <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
-                                      {sug.suggestedModification}
-                                    </span>
-                                  </div>
-                                </div>
-                                <p
-                                  className={`text-xs leading-relaxed pt-1 border-t ${surface.border} ${surface.textMuted}`}
-                                >
-                                  {sug.rationale}
-                                </p>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </section>
-              </div>
-
-              {/* Pre-Filing Checklist */}
-              {report.checklist.length > 0 && (
-                <section className={`p-6 app-radius space-y-3 ${surface.panel}`}>
-                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                    Pre-Filing Document &amp; Action Checklist
-                  </h3>
-                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
-                    {report.checklist.map((item, idx) => (
-                      <li
-                        key={idx}
-                        className={`flex items-start gap-2.5 p-3 app-radius-sm ${surface.panelMuted} ${surface.textSecondary}`}
-                      >
-                        <CheckCircle2 className="h-4 w-4 accent-text shrink-0 mt-0.5" />
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-            </>
-          )}
-
-          {reportPortals.length > 0 && (
+          {strictReportPortals.length > 0 && (
             <section className={`p-5 app-radius space-y-2.5 ${surface.panel}`}>
               <h3 className={`text-xs font-semibold ${surface.textPrimary}`}>
-                Official Central &amp; State Board Portals Referenced
+                Official Portal{strictReportPortals.length > 1 ? 's' : ''} ({selectedState} · {selectedBoardLabel})
               </h3>
               <div className="flex flex-wrap gap-x-5 gap-y-2">
-                {reportPortals.map((portal) => (
+                {strictReportPortals.map((portal) => (
                   <a
                     key={`${portal.authority}-${portal.url}`}
                     href={portal.url}

@@ -10,6 +10,7 @@ import {
   SavedReportEntry,
   TaskItem,
   ThemeConfig,
+  TrackedNocFile,
   NocChatMessage,
 } from '../types';
 
@@ -23,6 +24,7 @@ const KEYS = {
   presets: 'chaithu_saved_presets_v1',
   chat: 'chaithu_noc_chat_v1',
   reports: 'chaithu_saved_reports_v1',
+  trackedFiles: 'chaithu_tracked_noc_files_v1',
 };
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -286,6 +288,57 @@ export function loadSavedReports(): SavedReportEntry[] {
 export function saveSavedReports(reports: SavedReportEntry[]): void {
   try {
     localStorage.setItem(KEYS.reports, JSON.stringify(reports.slice(0, 30)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const VALID_FILE_STAGES = new Set([
+  'Application Submitted',
+  'Document Scrutiny',
+  'Site Inspection',
+  'Committee / Technical Review',
+  'Clarification Requested',
+  'NOC Approved',
+  'Rejected / Resubmit',
+]);
+
+export function loadTrackedFiles(): TrackedNocFile[] {
+  try {
+    const raw = localStorage.getItem(KEYS.trackedFiles);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is TrackedNocFile =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          typeof item.fileNo === 'string' &&
+          (item.department === 'fire' ||
+            item.department === 'environment' ||
+            item.department === 'pcb') &&
+          typeof item.state === 'string'
+      )
+      .map((entry) => ({
+        ...entry,
+        projectName: typeof entry.projectName === 'string' ? entry.projectName : '',
+        currentStage: VALID_FILE_STAGES.has(entry.currentStage)
+          ? entry.currentStage
+          : 'Application Submitted',
+        appliedDate: typeof entry.appliedDate === 'string' ? entry.appliedDate : '',
+        notes: typeof entry.notes === 'string' ? entry.notes : '',
+        updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveTrackedFiles(files: TrackedNocFile[]): void {
+  try {
+    localStorage.setItem(KEYS.trackedFiles, JSON.stringify(files.slice(0, 60)));
   } catch {
     // Ignore storage errors
   }

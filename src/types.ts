@@ -13,6 +13,7 @@ export type BackgroundKind = 'wallpaper' | 'gradient' | 'solid' | 'custom';
 export type ActiveTab =
   | 'agent'
   | 'checker'
+  | 'status'
   | 'drawings'
   | 'portals'
   | 'orders'
@@ -297,4 +298,51 @@ export interface SavedPreset {
   name: string;
   savedAt: string;
   config: ThemeConfig;
+}
+
+export type FileStatusStage =
+  | 'Application Submitted'
+  | 'Document Scrutiny'
+  | 'Site Inspection'
+  | 'Committee / Technical Review'
+  | 'Clarification Requested'
+  | 'NOC Approved'
+  | 'Rejected / Resubmit';
+
+export interface TrackedNocFile {
+  id: string;
+  fileNo: string;
+  department: 'fire' | 'environment' | 'pcb';
+  state: string;
+  projectName: string;
+  currentStage: FileStatusStage;
+  appliedDate: string;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface FileStatusDepartmentGuidance {
+  department: 'fire' | 'environment' | 'pcb';
+  title: string;
+  authorityName: string;
+  portalUrl: string;
+  secondaryPortalUrl?: string;
+  secondaryPortalLabel?: string;
+  fileNoPatternHint: string;
+  matchedInput: boolean;
+  typicalTimeline: string;
+  stages: Array<{ title: string; detail: string }>;
+  verificationSteps: string[];
+  documentsToKeepReady: string[];
+}
+
+export interface FileStatusLookupResult {
+  fileNo: string;
+  jurisdiction: string;
+  domain: NocDomain;
+  detectedDepartment: 'fire' | 'environment' | 'pcb' | null;
+  detectedReason: string | null;
+  note: string;
+  guidance: FileStatusDepartmentGuidance[];
+  officialPortals: OfficialPortalRef[];
 }

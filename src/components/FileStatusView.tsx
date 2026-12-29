@@ -7,7 +7,6 @@ import {
   Clock,
   Copy,
   Droplets,
-  ExternalLink,
   FileCheck2,
   FileClock,
   FileText,
@@ -583,7 +582,7 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
 
           <label className="space-y-1.5">
             <span className={`block text-xs font-medium ${surface.textSecondary}`}>
-              File Number / Acknowledgment Number
+              Acknowledgment Number / File Number
             </span>
             <input
               type="text"
@@ -796,29 +795,27 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
               </div>
             )}
 
-            {/* Grounded Official Web Sources Found */}
-            {result.searchSources && result.searchSources.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-current/10">
-                <div className={`text-[11px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
-                  Public Government Sources Checked
+            {/* Grounded Official Web Sources (only shown when a verified public record was found) */}
+            {result.lookupStatus === 'Public Record Found' &&
+              result.searchSources &&
+              result.searchSources.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-current/10">
+                  <div className={`text-[11px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                    Matched Public Record Reference
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {result.searchSources.map((src) => (
+                      <div
+                        key={src.url}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs app-radius-sm border ${surface.border} ${surface.panelMuted} ${surface.textPrimary}`}
+                      >
+                        <Globe className="h-3 w-3 shrink-0 accent-text" />
+                        <span className="truncate max-w-[300px]">{src.title || src.url}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {result.searchSources.map((src) => (
-                    <a
-                      key={src.url}
-                      href={src.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs app-radius-sm border transition-colors ${surface.border} ${surface.panelMuted} ${surface.textPrimary} hover:opacity-80`}
-                    >
-                      <Globe className="h-3 w-3 shrink-0 accent-text" />
-                      <span className="truncate max-w-[240px]">{src.title || src.url}</span>
-                      <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
-                    </a>
-                  ))}
-                </div>
-              </div>
-            )}
+              )}
 
             {result.portalAccessNote && (
               <div
@@ -980,9 +977,9 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                     </ul>
                   </div>
 
-                  {/* Footer Actions (Save primary, official portal secondary) */}
-                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-current/10 mt-auto">
-                    {result.fileNo && (
+                  {/* Footer Actions (inline save only — no redirect to external portal) */}
+                  {result.fileNo && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-current/10 mt-auto">
                       <button
                         type="button"
                         onClick={() => handleSaveGuidanceCard(card)}
@@ -1005,17 +1002,8 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                           </>
                         )}
                       </button>
-                    )}
-                    <a
-                      href={card.portalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium app-radius-sm transition-colors ${surface.panelMuted} ${surface.textSecondary} hover:opacity-80`}
-                    >
-                      <span>Official PDF / Login</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </div>
+                    </div>
+                  )}
                 </article>
               );
             })}
@@ -1075,7 +1063,6 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
             {visibleTrackedFiles.map((item) => {
               const meta = getDeptMeta(item.department);
               const DeptIcon = meta.Icon;
-              const portal = resolvePortalForTracker(item.state, item.department);
               const itemType: NocApplicationType =
                 item.nocType === 'final' ? 'final' : 'provisional';
 
@@ -1129,15 +1116,6 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <a
-                        href={portal.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium app-radius-sm border transition-colors ${surface.border} ${surface.textSecondary} hover:opacity-80`}
-                      >
-                        <span>Portal</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
                       <button
                         type="button"
                         onClick={() => onDeleteTrackedFile(item.id)}

@@ -318,6 +318,25 @@ export interface FileDeskStep {
   action: string;
 }
 
+export interface NocStatusRow {
+  slNo: number;
+  acknowledgementNo: string;
+  ownerName: string;
+  buildingName: string;
+  submissionDate: string;
+  appliedFor: string;
+  applicationStatus: string;
+  paymentStatus: string;
+  autoScrutinyPayment: string;
+  amountToBePaid: string;
+  amountPaid: string;
+  inspectorRemarks: string;
+  applicantResponse: string;
+  certificateStatus: string;
+  paymentReceiptStatus: string;
+  documentsStatus: string;
+}
+
 export interface TrackedNocFile {
   id: string;
   fileNo: string;
@@ -325,6 +344,14 @@ export interface TrackedNocFile {
   nocType?: NocApplicationType;
   state: string;
   projectName: string;
+  ownerName?: string;
+  buildingName?: string;
+  paymentStatus?: string;
+  autoScrutinyPayment?: string;
+  amountToBePaid?: string;
+  amountPaid?: string;
+  inspectorRemarks?: string;
+  applicantResponse?: string;
   currentStage: FileStatusStage;
   currentHolder?: string;
   appliedDate: string;
@@ -362,6 +389,7 @@ export interface FileStatusLookupResult {
   verifiedActionPending?: string | null;
   verifiedLastUpdated?: string | null;
   portalAccessNote?: string;
+  statusRow?: NocStatusRow;
   recordDetails: Array<{ label: string; value: string }>;
   searchSources: GroundedSource[];
   checkedPortals: string[];

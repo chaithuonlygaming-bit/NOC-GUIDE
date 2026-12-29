@@ -328,6 +328,16 @@ export function loadTrackedFiles(): TrackedNocFile[] {
             ? entry.nocType
             : 'provisional',
         projectName: typeof entry.projectName === 'string' ? entry.projectName : '',
+        ownerName: typeof entry.ownerName === 'string' ? entry.ownerName : '',
+        buildingName: typeof entry.buildingName === 'string' ? entry.buildingName : '',
+        paymentStatus: typeof entry.paymentStatus === 'string' ? entry.paymentStatus : '',
+        autoScrutinyPayment:
+          typeof entry.autoScrutinyPayment === 'string' ? entry.autoScrutinyPayment : '',
+        amountToBePaid: typeof entry.amountToBePaid === 'string' ? entry.amountToBePaid : '',
+        amountPaid: typeof entry.amountPaid === 'string' ? entry.amountPaid : '',
+        inspectorRemarks: typeof entry.inspectorRemarks === 'string' ? entry.inspectorRemarks : '',
+        applicantResponse:
+          typeof entry.applicantResponse === 'string' ? entry.applicantResponse : '',
         currentStage: VALID_FILE_STAGES.has(entry.currentStage)
           ? entry.currentStage
           : 'Application Submitted',

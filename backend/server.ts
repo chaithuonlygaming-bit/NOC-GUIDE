@@ -3,18 +3,13 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import zlib from 'zlib';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
   buildFallbackComplianceReport,
   buildFallbackDrawingReport,
   computeNocPredictionScore,
   extractReadableTextFromBase64,
-} from '../src/utils/nocEvaluator.ts';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+} from './utils/nocEvaluator.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -103,11 +98,6 @@ interface ComplianceRulesDataset {
   drawingReviewResponseSchema?: Record<string, unknown>;
 }
 
-const loadJsonFile = <T>(relativePath: string): T => {
-  const fullPath = path.resolve(__dirname, relativePath);
-  return JSON.parse(fs.readFileSync(fullPath, 'utf8')) as T;
-};
-
 interface GovtOrderRepository {
   id: string;
   name: string;
@@ -153,10 +143,19 @@ interface GovtLimitsDataset {
   >;
 }
 
-const PORTALS_DATA = loadJsonFile<PortalsDataset>('data/officialPortals.json');
-const RULES_DATA = loadJsonFile<ComplianceRulesDataset>('data/complianceRules.json');
-const ORDERS_DATA = loadJsonFile<GovtOrdersDataset>('data/governmentOrders.json');
-const LIMITS_DATA = loadJsonFile<GovtLimitsDataset>('data/governmentLimits.json');
+// Keep each data path literal so Vercel can trace and bundle the JSON files.
+const PORTALS_DATA = JSON.parse(
+  fs.readFileSync(new URL('./data/officialPortals.json', import.meta.url), 'utf8')
+) as PortalsDataset;
+const RULES_DATA = JSON.parse(
+  fs.readFileSync(new URL('./data/complianceRules.json', import.meta.url), 'utf8')
+) as ComplianceRulesDataset;
+const ORDERS_DATA = JSON.parse(
+  fs.readFileSync(new URL('./data/governmentOrders.json', import.meta.url), 'utf8')
+) as GovtOrdersDataset;
+const LIMITS_DATA = JSON.parse(
+  fs.readFileSync(new URL('./data/governmentLimits.json', import.meta.url), 'utf8')
+) as GovtLimitsDataset;
 
 function formatGovernmentLimitsPrompt(domain: string, jurisdiction: string): string {
   const keys: Array<'fire' | 'environment' | 'pcb'> =

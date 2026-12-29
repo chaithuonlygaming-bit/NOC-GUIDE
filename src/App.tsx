@@ -116,10 +116,20 @@ export default function App() {
     root.style.setProperty('--app-radius', radius.base);
     root.style.setProperty('--app-radius-sm', radius.sm);
 
-    const brand = config.displayName.trim() || 'Chaithu';
-    document.title = `${brand} – Fire, Environment & Pollution Board NOC Guide`;
+    const tabTitles: Record<ActiveTab, string> = {
+      home: 'noc-guide – Fire Safety NOC, Environment Clearance & PCB Guide (India)',
+      agent: 'Daily Standards & Regulatory Updates | noc-guide',
+      checker: 'NOC Eligibility & Compliance Data Checker | noc-guide',
+      drawings: 'Drawing Reader & Compliance Audit | noc-guide',
+      portals: 'State Fire, SEIAA & PCB Portals Directory (India) | noc-guide',
+      orders: 'Government Orders, Acts & Notifications | noc-guide',
+      notes: 'Compliance Workspace & Notes | noc-guide',
+      background: 'Background Settings | noc-guide',
+      interface: 'Interface Settings | noc-guide',
+    };
+    document.title = tabTitles[activeTab] ?? 'noc-guide – Fire Safety NOC, Environment Clearance & PCB Guide (India)';
     saveConfig(config);
-  }, [config]);
+  }, [config, activeTab]);
 
   useEffect(() => {
     saveLinks(links);

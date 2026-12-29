@@ -1,7 +1,7 @@
 {
-  "name": "Chaithu – Fire, Environment & Pollution Board NOC Guide",
-  "short_name": "Chaithu",
-  "description": "Free public compliance agent for Fire Safety NOC, Environment Clearance, and Pollution Control Board standards and checks.",
+  "name": "noc-guide – Fire Safety NOC, Environment Clearance & PCB Guide",
+  "short_name": "noc-guide",
+  "description": "Free public AI compliance guide for Indian Fire Safety NOC, Environment Clearance, and Pollution Control Board (PCB) CTE/CTO consents and checks.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f172a",

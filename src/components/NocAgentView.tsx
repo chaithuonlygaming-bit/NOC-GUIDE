@@ -303,7 +303,7 @@ export const NocAgentView: React.FC<NocAgentViewProps> = ({
           <h1
             className={`font-display text-3xl sm:text-4xl font-semibold tracking-tight text-balance ${surface.textPrimary}`}
           >
-            Latest Standards &amp; Updates
+            Latest Fire, Environment &amp; PCB Standards &amp; Updates
           </h1>
           <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
             Daily regulatory updates across all three departments for {selectedState}. Use the Home

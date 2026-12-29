@@ -813,7 +813,7 @@ function extractFileTextDeep(dataBase64: string, mimeType: string, fileName: str
     const streamRe = /stream\r?\n/g;
     let match: RegExpExecArray | null;
     let inflatedCount = 0;
-    while ((match = streamRe.exec(latin)) !== null && inflatedCount < 25) {
+    while ((match = streamRe.exec(latin)) !== null && inflatedCount < 60) {
       const start = match.index + match[0].length;
       const end = latin.indexOf('endstream', start);
       if (end <= start || end - start > 512000) continue;
@@ -843,7 +843,7 @@ function extractFileTextDeep(dataBase64: string, mimeType: string, fileName: str
       const parts: string[] = [];
       const tjRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
       let tm: RegExpExecArray | null;
-      while ((tm = tjRe.exec(txt)) !== null && parts.length < 300) {
+      while ((tm = tjRe.exec(txt)) !== null && parts.length < 2000) {
         const s = tm[1]
           .replace(/\\n/g, ' ')
           .replace(/\\r/g, ' ')
@@ -855,7 +855,7 @@ function extractFileTextDeep(dataBase64: string, mimeType: string, fileName: str
         if (s.length >= 2 && /[A-Za-z0-9]/.test(s)) parts.push(s);
       }
       const tjArrRe = /\[((?:[^\]\\]|\\.)*)\]\s*TJ/g;
-      while ((tm = tjArrRe.exec(txt)) !== null && parts.length < 400) {
+      while ((tm = tjArrRe.exec(txt)) !== null && parts.length < 2500) {
         const inner = tm[1];
         const strRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
         let sm: RegExpExecArray | null;
@@ -877,7 +877,7 @@ function extractFileTextDeep(dataBase64: string, mimeType: string, fileName: str
     }
 
     const merged = Array.from(new Set(collected.join('\n').split('\n').map((l) => l.trim()).filter(Boolean))).join('\n');
-    return merged.slice(0, 14000);
+    return merged.slice(0, 60000);
   } catch {
     return baseText;
   }
@@ -1924,7 +1924,8 @@ async function createServer() {
       dimensions?: string;
       pageCount?: number | null;
     }> = [];
-    const extraTextBlocks: string[] = [];
+    const textOnlyBlocks: string[] = [];
+    const allFallbackTextBlocks: string[] = [];
 
     for (const att of rawList) {
       const fileName =
@@ -1934,9 +1935,23 @@ async function createServer() {
       const rawMime = typeof att.mimeType === 'string' ? att.mimeType : '';
       const mimeType = inferMimeType(rawMime, fileName);
       const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
-      const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 15000) : '';
-      const extractedText =
-        clientText || (dataBase64 ? extractFileTextDeep(dataBase64, mimeType, fileName) : '');
+      const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 60000) : '';
+      const isImageMime = mimeType.startsWith('image/') && ALLOWED_MIME_TYPES.has(mimeType);
+      const canSendMultimodal = Boolean(
+        dataBase64 && ALLOWED_MIME_TYPES.has(mimeType) && dataBase64.length <= MAX_BASE64_LENGTH
+      );
+      // Extract full text across all PDF streams/pages (takes only milliseconds locally)
+      const extractedText = isImageMime
+        ? clientText
+        : dataBase64 && (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf'))
+          ? extractFileTextDeep(dataBase64, mimeType, fileName) || clientText
+          : clientText || (dataBase64 ? extractFileTextDeep(dataBase64, mimeType, fileName) : '');
+      const hasFullPdfText =
+        !isImageMime &&
+        (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) &&
+        extractedText.length >= 80;
+      // Send full text directly for text-layer PDFs (reads every page in ~3-5s); send native file for images & scanned PDFs
+      const sendMultimodal = canSendMultimodal && !hasFullPdfText;
 
       evaluatorFiles.push({
         fileName,
@@ -1947,15 +1962,17 @@ async function createServer() {
         pageCount: typeof att.pageCount === 'number' ? att.pageCount : null,
       });
 
-      if (dataBase64 && ALLOWED_MIME_TYPES.has(mimeType) && dataBase64.length <= MAX_BASE64_LENGTH) {
+      if (sendMultimodal) {
         multimodalFiles.push({ mimeType, dataBase64, fileName });
+      } else if (extractedText) {
+        textOnlyBlocks.push(`--- Full document text from "${fileName}" ---\n${extractedText.slice(0, 40000)}`);
       }
       if (extractedText) {
-        extraTextBlocks.push(`--- Extracted text from "${fileName}" ---\n${extractedText.slice(0, 6000)}`);
+        allFallbackTextBlocks.push(`--- Extracted text from "${fileName}" ---\n${extractedText.slice(0, 40000)}`);
       }
     }
 
-    const combinedTextForFallback = [submittedData, ...extraTextBlocks].filter(Boolean).join('\n\n');
+    const combinedTextForFallback = [submittedData, ...allFallbackTextBlocks].filter(Boolean).join('\n\n');
     const boardBasisLabel =
       domain === 'fire'
         ? `${jurisdiction} Fire & Emergency Services`
@@ -2002,20 +2019,20 @@ async function createServer() {
           : '',
         '',
         'Client / User Submitted Data:',
-        submittedData || '(Refer to attached document(s)/image(s) and extracted text below.)',
-        extraTextBlocks.length > 0
-          ? `\nExtracted File Contents (from all attached files):\n${extraTextBlocks.join('\n\n').slice(0, 18000)}`
+        submittedData || '(Read ALL pages and sections of the attached document(s)/image(s) in full.)',
+        textOnlyBlocks.length > 0
+          ? `\nFull File Contents (non-image/text attachments):\n${textOnlyBlocks.join('\n\n').slice(0, 120000)}`
           : '',
         '',
-        'Careful evaluation tasks (read every attached file carefully before answering):',
-        '1. Read every page, table, dimension, lab reading, legend, note, and specification across ALL attached files and submitted text carefully before deciding the verdict and percentage.',
-        '2. In extractedDetails, capture exact verbatim values with units and source filename. Never invent unreadable numbers.',
-        `3. Compare every readable value strictly against ${jurisdiction} / ${domainLabel(domain)} limits above. Set nocVerdict honestly to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write a clear verdictHeadline and verdictExplanation. Do NOT mention response speed, reading time, or phrases like "in seconds", "fast", or "instant" anywhere in your answer.`,
+        'Evaluation tasks (read EVERY page/section of EVERY attached file completely; keep output compact):',
+        '1. Read ALL pages, tables, dimensions, lab values, footnotes, and remarks across every attached file before scoring.',
+        '2. In extractedDetails, capture exact verbatim values with units and source filename (never invent unreadable numbers).',
+        `3. Compare every readable value strictly against ${jurisdiction} / ${domainLabel(domain)} limits above. Set nocVerdict honestly ("Likely Eligible", "Needs Improvements", or "Not Eligible Yet"). Keep verdictHeadline, verdictExplanation, and summary to 1 short sentence each. Do NOT mention response speed, reading time, or phrases like "in seconds", "fast", or "instant".`,
         strictDeptRule,
-        `5. In flawsAndChanges, list only ${jurisdiction} / ${domainLabel(domain)} reasons why the NOC may be rejected or delayed.`,
-        `6. In improvementsToGetNoc, list concise prioritized improvements needed for ${jurisdiction} / ${domainLabel(domain)} approval.`,
-        `7. In checks, compare readable parameters strictly for ${domainLabel(domain)} with exact submittedValue, governmentStandard, and reference citing ${jurisdiction}.`,
-        '8. Populate suggestions (field-by-field modifications) and a concise pre-filing document checklist.',
+        `5. In flawsAndChanges, list the top 3-5 concise ${jurisdiction} / ${domainLabel(domain)} reasons why the NOC may be rejected or delayed (max 1 short sentence each).`,
+        `6. In improvementsToGetNoc, list the top 3-5 concise improvements needed for ${jurisdiction} / ${domainLabel(domain)} approval.`,
+        `7. In checks, compare the key readable parameters strictly for ${domainLabel(domain)} with exact submittedValue, governmentStandard, and reference citing ${jurisdiction}.`,
+        '8. Populate up to 4 concise suggestions and up to 4 short pre-filing checklist items.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -2069,7 +2086,7 @@ async function createServer() {
           const textOnlyInteraction = await withTimeout(
             ai.interactions.create({
               model: RULES_DATA.models.quickSearch,
-              input: `${textPrompt}\n\nReadable text extracted from attached files:\n${combinedTextForFallback.slice(0, 14000)}`,
+              input: `${textPrompt}\n\nReadable text extracted from attached files:\n${combinedTextForFallback.slice(0, 60000)}`,
               system_instruction: STRICT_DOMAIN_INSTRUCTION,
               generation_config: { thinking_level: 'minimal' },
               response_format: {
@@ -2079,7 +2096,7 @@ async function createServer() {
               },
               store: false,
             }),
-            8000,
+            6000,
             'CHECKER_TEXT_TIMEOUT'
           );
           const rawText2 = extractAllModelText(textOnlyInteraction);

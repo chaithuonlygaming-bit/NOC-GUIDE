@@ -263,7 +263,7 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function decodeBase64ToBytes(dataBase64: string, maxBytes = 1500000): Uint8Array | null {
+function decodeBase64ToBytes(dataBase64: string, maxBytes = 5 * 1024 * 1024): Uint8Array | null {
   try {
     const clean = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
     const sample = clean.slice(0, Math.ceil((maxBytes * 4) / 3));
@@ -308,7 +308,7 @@ export function extractReadableTextFromBase64(dataBase64: string, mimeType: stri
   if (isTextLike) {
     try {
       const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-      return decoded.replace(/\u0000/g, '').trim().slice(0, 12000);
+      return decoded.replace(/\u0000/g, '').trim().slice(0, 60000);
     } catch {
       // Fall through to latin1 scan
     }
@@ -326,13 +326,13 @@ export function extractReadableTextFromBase64(dataBase64: string, mimeType: stri
     // Extract literal strings used in PDF Tj operators
     const parenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
     let m: RegExpExecArray | null;
-    while ((m = parenRegex.exec(latin)) !== null && parts.length < 500) {
+    while ((m = parenRegex.exec(latin)) !== null && parts.length < 3000) {
       const txt = unescapePdfString(m[1]).trim();
       if (txt.length >= 2 && /[A-Za-z0-9]/.test(txt)) parts.push(txt);
     }
     // Extract literal strings inside PDF TJ array operators: [(Hello) -20 (World)] TJ
     const tjArrayRegex = /\[((?:[^\]\\]|\\.)*)\]\s*TJ/g;
-    while ((m = tjArrayRegex.exec(latin)) !== null && parts.length < 600) {
+    while ((m = tjArrayRegex.exec(latin)) !== null && parts.length < 3500) {
       const inner = m[1];
       const strRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
       let sm: RegExpExecArray | null;
@@ -347,7 +347,7 @@ export function extractReadableTextFromBase64(dataBase64: string, mimeType: stri
     if (parts.length < 10) {
       // Also pull generic parenthesized PDF text segments
       const genericRegex = /\(([^()\\]{3,140}(?:\\.[^()\\]{0,80})*)\)/g;
-      while ((m = genericRegex.exec(latin)) !== null && parts.length < 400) {
+      while ((m = genericRegex.exec(latin)) !== null && parts.length < 1500) {
         const txt = unescapePdfString(m[1]).trim();
         if (/^[A-Za-z0-9\s.,:;/%()°'"_+\-\u00b0]+$/.test(txt) && /[A-Za-z]{2,}/.test(txt)) {
           parts.push(txt);
@@ -355,7 +355,7 @@ export function extractReadableTextFromBase64(dataBase64: string, mimeType: stri
       }
     }
     if (parts.length > 0) {
-      return Array.from(new Set(parts)).join(' \n').slice(0, 12000);
+      return Array.from(new Set(parts)).join(' \n').slice(0, 60000);
     }
   }
 
@@ -364,7 +364,7 @@ export function extractReadableTextFromBase64(dataBase64: string, mimeType: stri
   const filtered = asciiMatches
     .map((s) => s.replace(/\s+/g, ' ').trim())
     .filter((s) => !/^(obj|endobj|stream|endstream|xref|trailer|startxref|Filter|FlateDecode|Length)/i.test(s));
-  return Array.from(new Set(filtered)).slice(0, 120).join('\n').slice(0, 6000);
+  return Array.from(new Set(filtered)).slice(0, 600).join('\n').slice(0, 20000);
 }
 
 function parseNumber(text: string, patterns: RegExp[]): number | null {

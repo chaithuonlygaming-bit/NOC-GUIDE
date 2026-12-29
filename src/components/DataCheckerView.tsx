@@ -265,7 +265,7 @@ function readImageDimensions(previewUrl: string): Promise<string | undefined> {
 function compressImageToFit(
   previewUrl: string,
   maxBytes = MAX_FILE_BYTES,
-  initialMaxDim = 2600
+  initialMaxDim = 1800
 ): Promise<{ base64: string; mimeType: string; approxBytes: number } | null> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -441,7 +441,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       try {
         if (isTextLikeFile(file, mimeType)) {
           const textBlob = isOver5Mb ? file.slice(0, MAX_FILE_BYTES) : file;
-          textContent = (await readBlobAsText(textBlob)).slice(0, 15000);
+          textContent = (await readBlobAsText(textBlob)).slice(0, 60000);
           if (isOver5Mb) {
             processingNote = 'First 5 MB analyzed automatically';
           }
@@ -642,7 +642,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           submittedData,
           attachments: serializedAttachments,
         },
-        28000
+        15000
       );
 
       if (requestId !== checkRequestIdRef.current) return;

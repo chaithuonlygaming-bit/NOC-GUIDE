@@ -2007,10 +2007,10 @@ async function createServer() {
           ? `\nExtracted File Contents (from all attached files):\n${extraTextBlocks.join('\n\n').slice(0, 18000)}`
           : '',
         '',
-        'Fast, accurate evaluation tasks:',
-        '1. Read all key measurements, tables, lab readings, dimensions, and specifications from ALL attached files and submitted text quickly and accurately.',
+        'Careful evaluation tasks (read every attached file carefully before answering):',
+        '1. Read every page, table, dimension, lab reading, legend, note, and specification across ALL attached files and submitted text carefully before deciding the verdict and percentage.',
         '2. In extractedDetails, capture exact verbatim values with units and source filename. Never invent unreadable numbers.',
-        `3. Compare every readable value strictly against ${jurisdiction} / ${domainLabel(domain)} limits above. Set nocVerdict honestly to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write a concise verdictHeadline and verdictExplanation.`,
+        `3. Compare every readable value strictly against ${jurisdiction} / ${domainLabel(domain)} limits above. Set nocVerdict honestly to "Likely Eligible", "Needs Improvements", or "Not Eligible Yet". Write a clear verdictHeadline and verdictExplanation. Do NOT mention response speed, reading time, or phrases like "in seconds", "fast", or "instant" anywhere in your answer.`,
         strictDeptRule,
         `5. In flawsAndChanges, list only ${jurisdiction} / ${domainLabel(domain)} reasons why the NOC may be rejected or delayed.`,
         `6. In improvementsToGetNoc, list concise prioritized improvements needed for ${jurisdiction} / ${domainLabel(domain)} approval.`,
@@ -2079,7 +2079,7 @@ async function createServer() {
               },
               store: false,
             }),
-            7000,
+            8000,
             'CHECKER_TEXT_TIMEOUT'
           );
           const rawText2 = extractAllModelText(textOnlyInteraction);

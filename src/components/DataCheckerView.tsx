@@ -419,8 +419,6 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
 
     const remaining = MAX_FILES - attachments.length;
     if (remaining <= 0) {
-      // Already holding 5 files: re-run evaluation cleanly with zero error message
-      void executeCheck(attachments, true);
       return;
     }
 
@@ -505,7 +503,9 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
     if (loaded.length > 0) {
       const nextList = [...attachments, ...loaded].slice(0, MAX_FILES);
       setAttachments(nextList);
-      void executeCheck(nextList, true);
+      setReport(null);
+      setActiveReportId(null);
+      setReadingMode(null);
     }
   };
 
@@ -642,7 +642,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           submittedData,
           attachments: serializedAttachments,
         },
-        14000
+        28000
       );
 
       if (requestId !== checkRequestIdRef.current) return;
@@ -1181,7 +1181,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
       <section className="no-print flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1.5 max-w-2xl">
           <p className={`text-xs font-medium ${surface.textSecondary}`}>
-            PDF, Images &amp; Drawings · Multiple Files (Max 5 MB Each) · Instant NOC Verdict &amp; %
+            PDF, Images &amp; Drawings · Multiple Files (Max 5 MB Each) · NOC Eligibility &amp; %
           </p>
           <h1
             className={`font-display text-3xl sm:text-4xl font-semibold tracking-tight ${surface.textPrimary}`}
@@ -1189,8 +1189,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             NOC Data Checker
           </h1>
           <p className={`text-sm ${surface.textSecondary}`}>
-            Upload up to 5 PDFs, photos, or drawings (max 5 MB each) for a fast result showing ONLY{' '}
-            {selectedState} data and ONLY your selected control board ({selectedBoardLabel}).
+            Upload up to 5 PDFs, photos, or drawings (max 5 MB each), then click Check NOC Eligibility
+            &amp; % to view results strictly for {selectedState} and {selectedBoardLabel}.
           </p>
         </div>
 
@@ -1416,7 +1416,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 </div>
                 <div className="space-y-0.5">
                   <p className={`text-sm font-semibold ${surface.textPrimary}`}>
-                    Upload PDFs, images, or drawings to get your instant NOC verdict &amp; %
+                    Attach PDFs, images, or drawings, then click Check NOC Eligibility &amp; %
                   </p>
                   <p className={`text-xs ${surface.textMuted}`}>
                     Multiple files supported (up to {MAX_FILES} files · max 5 MB each) · PDF, JPG,
@@ -1625,8 +1625,8 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
                 {loading
                   ? `Reading ${readingFileNames.length > 0 ? readingFileNames.join(', ') : 'your data'} for ${selectedState} · ${selectedBoardLabel}...`
                   : attachments.length > 0
-                    ? `${attachments.length} file${attachments.length > 1 ? 's' : ''} ready — fast check strictly for ${selectedState} · ${selectedBoardLabel}.`
-                    : `Project details ready (${submittedData.trim().length} characters) — click Check for ${selectedState} · ${selectedBoardLabel}.`}
+                    ? `${attachments.length} file${attachments.length > 1 ? 's' : ''} attached — click "Check NOC Eligibility & %" to review ${selectedState} · ${selectedBoardLabel}.`
+                    : `Project details ready (${submittedData.trim().length} characters) — click "Check NOC Eligibility & %" to review ${selectedState} · ${selectedBoardLabel}.`}
               </span>
             </div>
             {report && !loading && (
@@ -1645,7 +1645,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         {/* Submit Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <span className={`text-xs ${surface.textMuted}`}>
-            Strictly shows only {selectedState} &amp; {selectedBoardLabel} data in seconds.
+            Strictly shows only {selectedState} &amp; {selectedBoardLabel} data.
           </span>
           <button
             type="submit"
@@ -1655,7 +1655,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
             {loading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Checking Fast...</span>
+                <span>Checking...</span>
               </>
             ) : (
               <>
@@ -1667,7 +1667,7 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
         </div>
       </form>
 
-      {/* Fast Reading State */}
+      {/* Careful Reading State */}
       {loading && (
         <section
           ref={resultsRef}
@@ -1676,10 +1676,10 @@ export const DataCheckerView: React.FC<DataCheckerViewProps> = ({
           <Loader2 className="h-5 w-5 animate-spin accent-text shrink-0" />
           <div className="space-y-0.5">
             <h2 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-              Evaluating {readingFileNames.length > 0 ? readingFileNames.join(', ') : 'Your Data'} in Seconds
+              Reading {readingFileNames.length > 0 ? readingFileNames.join(', ') : 'Your Data'}
             </h2>
             <p className={`text-xs ${surface.textSecondary}`}>
-              Checking strictly against {selectedState} · {selectedBoardLabel} limits.
+              Carefully checking your details against {selectedState} · {selectedBoardLabel} limits.
             </p>
           </div>
         </section>

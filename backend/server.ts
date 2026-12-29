@@ -2229,6 +2229,33 @@ async function createServer() {
       }
     }
 
+    const pickDetail = (pattern: RegExp) => {
+      const hit = recordDetails.find((d) => pattern.test(d.label));
+      return hit ? hit.value : '';
+    };
+
+    const statusRow = {
+      slNo: 1,
+      acknowledgementNo: fileNo,
+      ownerName: pickDetail(/owner|applicant|proponent|company|firm/i),
+      buildingName: pickDetail(/building|project|unit|facility/i),
+      submissionDate: verifiedLastUpdated || pickDetail(/submission|date|applied/i),
+      appliedFor: nocTypeLabel,
+      applicationStatus:
+        verifiedHolder || verifiedStatus
+          ? [verifiedStatus, verifiedHolder].filter(Boolean).join(' — ')
+          : `Checked ${jurisdiction} ${domain === 'all' ? 'Fire / Environment / PCB' : domain.toUpperCase()} — login required on authority portal for live private row`,
+      paymentStatus: pickDetail(/payment.*status/i),
+      autoScrutinyPayment: pickDetail(/auto.*scrutiny/i),
+      amountToBePaid: pickDetail(/to be paid|due|balance/i),
+      amountPaid: pickDetail(/amount paid|fee paid|paid/i),
+      inspectorRemarks: verifiedActionPending || pickDetail(/remark|query|shortfall|eds|ads/i),
+      applicantResponse: pickDetail(/response|reply/i),
+      certificateStatus: pickDetail(/certificate|order|noc|letter/i),
+      paymentReceiptStatus: pickDetail(/receipt|challan/i),
+      documentsStatus: pickDetail(/document/i),
+    };
+
     res.status(200).json({
       fileNo,
       jurisdiction,
@@ -2242,6 +2269,7 @@ async function createServer() {
       verifiedActionPending,
       verifiedLastUpdated,
       portalAccessNote,
+      statusRow,
       recordDetails,
       searchSources,
       checkedPortals,
@@ -2250,8 +2278,8 @@ async function createServer() {
       detectedReason,
       note:
         lookupStatus === 'Public Record Found'
-          ? `Showing published public record details for ${fileNo} right here.`
-          : `Tap any desk in the Officer & Desk Chain below to mark where "${fileNo}" currently sits and keep it saved in My Saved File Status Log.`,
+          ? `Showing published public record details for ${fileNo}.`
+          : `Live private dashboard fields require login on the concerned ${jurisdiction} authority portal. You can update and save your application row directly inside this box.`,
       guidance,
       officialPortals,
     });

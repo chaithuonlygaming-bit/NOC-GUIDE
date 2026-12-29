@@ -1879,6 +1879,233 @@ async function createServer() {
     );
   });
 
+  // 2b. NOC File Status Lookup & Official Portal Verification Guidance (Fire, Environment & PCB)
+  app.post('/api/noc/file-status', (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const fileNo = typeof body.fileNo === 'string' ? body.fileNo.trim().slice(0, 120) : '';
+    const rawDomain = typeof body.domain === 'string' ? body.domain.toLowerCase() : 'all';
+    const domain = (ALLOWED_DOMAINS.has(rawDomain) ? rawDomain : 'all') as
+      | 'all'
+      | 'fire'
+      | 'environment'
+      | 'pcb';
+    const jurisdiction =
+      typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
+        ? body.jurisdiction.trim().slice(0, MAX_JURISDICTION_LENGTH)
+        : 'Telangana';
+
+    if (!fileNo || fileNo.length < 3) {
+      res.status(400).json({
+        error: 'Please enter a valid File No or Application No (at least 3 characters).',
+        reason: 'The file number field was empty or too short to match an application record.',
+        howToFix: 'Enter the full File No / Proposal No / Application ID from your portal acknowledgement receipt.',
+      });
+      return;
+    }
+
+    const upper = fileNo.toUpperCase();
+    let detectedDepartment: 'fire' | 'environment' | 'pcb' | null = null;
+    let detectedReason: string | null = null;
+
+    if (/(^|[\s\/_-])(SIA|EC|PARIVESH|EIA|ENV|MOEF|SEIAA|TOR|SW)([\s\/_-]|$)/.test(upper)) {
+      detectedDepartment = 'environment';
+      detectedReason = 'Matches PARIVESH / SEIAA Environmental Clearance proposal numbering.';
+    } else if (/(^|[\s\/_-])(PCB|TGPCB|TSPCB|APPCB|MPCB|KSPCB|TNPCB|OCMMS|CTE|CTO|CFE|CFO|SPCB|CPCB|HWM|BMW)([\s\/_-]|$)/.test(upper)) {
+      detectedDepartment = 'pcb';
+      detectedReason = 'Matches Pollution Control Board (CTE / CTO / OCMMS) consent numbering.';
+    } else if (/(^|[\s\/_-])(FIRE|FS|FR|NOC-F|TSF|TSDRFS|TGFS|KSFES|MFS|DFS|TNFRS)([\s\/_-]|$)/.test(upper)) {
+      detectedDepartment = 'fire';
+      detectedReason = 'Matches Fire Services Provisional / Final Fire NOC application numbering.';
+    }
+
+    const officialPortals = resolveOfficialPortals(jurisdiction, domain);
+    const targetDepts: Array<'fire' | 'environment' | 'pcb'> =
+      domain === 'all' ? ['fire', 'environment', 'pcb'] : [domain];
+
+    const stateKey = jurisdiction.trim().toLowerCase();
+    const isNational = !stateKey || stateKey === 'india (national baseline)';
+
+    const deptMeta: Record<
+      'fire' | 'environment' | 'pcb',
+      {
+        title: string;
+        fileNoPatternHint: string;
+        typicalTimeline: string;
+        stages: Array<{ title: string; detail: string }>;
+        verificationSteps: string[];
+        defaultDocs: string[];
+      }
+    > = {
+      fire: {
+        title: 'Fire Safety & Fire NOC',
+        fileNoPatternHint: 'Common formats: TSF / FIRE / FR / Provisional or Final NOC Application ID',
+        typicalTimeline: 'Typically 15–30 working days after complete drawing submission and fee payment (subject to site inspection).',
+        stages: [
+          {
+            title: 'Application Submitted',
+            detail: 'Acknowledgement generated after online form upload and statutory fee payment.',
+          },
+          {
+            title: 'Plan & Document Scrutiny',
+            detail: 'Fire Officer verifies building height, setbacks, access road width, exits, and tank/pump specs.',
+          },
+          {
+            title: 'Site Inspection',
+            detail: 'On-site verification of hydrants, sprinklers, fire alarm, extinguishers, and emergency lighting.',
+          },
+          {
+            title: 'Rectification / Committee Review',
+            detail: 'If shortfall memos are raised, upload compliance photos and revised drawings.',
+          },
+          {
+            title: 'Final NOC Decision',
+            detail: 'Signed Provisional or Final Fire NOC issued for download on the official state fire portal.',
+          },
+        ],
+        verificationSteps: [
+          `Open the official ${jurisdiction} Fire Services portal link below.`,
+          'Navigate to "Track Application Status" / "NOC Status" (or Applicant Login).',
+          `Enter File No "${fileNo}", select application type (Provisional / Final / Renewal), and complete CAPTCHA.`,
+          'Check for any open shortfall notice or scheduled inspection date.',
+        ],
+        defaultDocs: [
+          'Portal acknowledgement receipt & fee challan',
+          'Approved building plan & fire layout drawing',
+          'Licensed fire contractor / engineer completion certificate',
+          'Lift, DG set & electrical safety test reports (if applicable)',
+        ],
+      },
+      environment: {
+        title: 'Environment Clearance (EC)',
+        fileNoPatternHint: 'Common formats: SIA/{STATE}/INFRA/..., IA/..., or PARIVESH Proposal No',
+        typicalTimeline: 'Category B2 commonly 45–90 days; Category B1/A varies with ToR, EIA report & public hearing.',
+        stages: [
+          {
+            title: 'Proposal Submitted',
+            detail: 'Form 1 / Form 1A / Conceptual Plan registered on PARIVESH portal with unique Proposal No.',
+          },
+          {
+            title: 'Completeness Scrutiny (EDS)',
+            detail: 'Member Secretary screens for Essential Details Sought (EDS) and assigns category (B1/B2/A).',
+          },
+          {
+            title: 'SEAC / EAC Technical Appraisal',
+            detail: 'Expert Appraisal Committee reviews EMP, green belt, STP, water balance, and air/noise impact.',
+          },
+          {
+            title: 'SEIAA / MoEFCC Decision',
+            detail: 'Committee minutes and recommendations placed before the authority for EC grant or clarification.',
+          },
+          {
+            title: 'EC Letter & Six-Monthly Compliance',
+            detail: 'Download signed EC letter and file post-EC compliance reports every 6 months.',
+          },
+        ],
+        verificationSteps: [
+          'Open the official PARIVESH portal link below.',
+          'Go to "Track Your Proposal" and select the project category (State SEIAA or Central MoEFCC).',
+          `Enter Proposal / File No "${fileNo}" and complete CAPTCHA verification.`,
+          'Review current agenda minutes, any ADS/EDS queries, or issued EC grant letter.',
+        ],
+        defaultDocs: [
+          'PARIVESH acknowledgement & Proposal No',
+          'Form 1, Form 1A & Conceptual Plan / Pre-Feasibility Report',
+          'KML site boundary file & land documents',
+          'Responses to any EDS / ADS queries raised by SEAC',
+        ],
+      },
+      pcb: {
+        title: 'Pollution Control Board (PCB)',
+        fileNoPatternHint: 'Common formats: CTE / CFE / CTO / CFO / OCMMS Application ID',
+        typicalTimeline: 'Red ~45–60 days, Orange ~30–45 days, Green ~20–30 days (subject to inspection & complete lab data).',
+        stages: [
+          {
+            title: 'Application Submitted',
+            detail: 'CTE/CFE or CTO/CFO filed on the state PCB online portal with industry category fee.',
+          },
+          {
+            title: 'Regional Office Scrutiny',
+            detail: 'Verification of Red/Orange/Green/White category, water balance, ETP/STP & APCD design.',
+          },
+          {
+            title: 'Site Inspection & Sampling',
+            detail: 'Environmental Engineer inspects pollution control equipment, stack height, and waste storage.',
+          },
+          {
+            title: 'Consent Committee Review',
+            detail: 'Technical committee evaluates inspection report, lab analysis, and statutory limits.',
+          },
+          {
+            title: 'CTE / CTO Order Issued',
+            detail: 'Signed Consent order with monitoring conditions available for download in applicant dashboard.',
+          },
+        ],
+        verificationSteps: [
+          `Open the official ${jurisdiction} Pollution Control Board portal link below.`,
+          'Sign in to your Industry / OCMMS dashboard or select "Application Status / Track File".',
+          `Enter File / Application No "${fileNo}" and verify with OTP / CAPTCHA.`,
+          'Check for query letters, fee balance notices, or downloadable CTE/CTO order.',
+        ],
+        defaultDocs: [
+          'OCMMS acknowledgement & fee payment receipt',
+          'Site layout, process flow & CA capital investment certificate',
+          'ETP / STP / air pollution control design & stack height details',
+          'Recent effluent / stack / noise lab reports (for CTO)',
+        ],
+      },
+    };
+
+    const guidance = targetDepts.map((dept) => {
+      const portalRef = officialPortals.find((p) => p.department === dept);
+      const dirEntry = PORTALS_DATA.portalDirectory.find((entry) => {
+        if (entry.department !== dept) return false;
+        if (isNational) return entry.state.toLowerCase() === 'india (national baseline)';
+        return entry.state.toLowerCase() === stateKey;
+      });
+      const fallbackCentral = PORTALS_DATA.centralPortals.find((p) => p.department === dept);
+      const meta = deptMeta[dept];
+      const authorityName =
+        dirEntry?.authority || portalRef?.authority || fallbackCentral?.authority || meta.title;
+      const portalUrl =
+        dirEntry?.url || portalRef?.url || fallbackCentral?.url || 'https://parivesh.nic.in';
+      const docs =
+        Array.isArray(dirEntry?.requiredDocuments) && dirEntry.requiredDocuments.length > 0
+          ? dirEntry.requiredDocuments.slice(0, 4)
+          : meta.defaultDocs;
+
+      return {
+        department: dept,
+        title: meta.title,
+        authorityName,
+        portalUrl,
+        ...(dirEntry && typeof (dirEntry as { secondaryUrl?: string }).secondaryUrl === 'string'
+          ? { secondaryPortalUrl: (dirEntry as { secondaryUrl?: string }).secondaryUrl }
+          : {}),
+        ...(dirEntry && typeof (dirEntry as { secondaryLabel?: string }).secondaryLabel === 'string'
+          ? { secondaryPortalLabel: (dirEntry as { secondaryLabel?: string }).secondaryLabel }
+          : {}),
+        fileNoPatternHint: meta.fileNoPatternHint,
+        matchedInput: detectedDepartment === dept,
+        typicalTimeline: meta.typicalTimeline,
+        stages: meta.stages,
+        verificationSteps: meta.verificationSteps,
+        documentsToKeepReady: docs,
+      };
+    });
+
+    res.status(200).json({
+      fileNo,
+      jurisdiction,
+      domain,
+      detectedDepartment,
+      detectedReason,
+      note:
+        `Live approval status is protected by login and CAPTCHA on ${jurisdiction} government portals and is not fetched through an open public API. Use the direct official portal link below to check the real-time decision for ${fileNo}, and save the file in your tracker to record updates.`,
+      guidance,
+      officialPortals,
+    });
+  });
+
   // 3. NOC Data Checker & Flaw/Improvement Suggestion Engine (supports text + optional image/PDF)
   app.post('/api/noc/check', async (req: Request, res: Response) => {
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};

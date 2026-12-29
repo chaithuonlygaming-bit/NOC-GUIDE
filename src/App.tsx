@@ -18,6 +18,9 @@ const CustomizerDrawer = lazy(() =>
 const DataCheckerView = lazy(() =>
   import('./components/DataCheckerView').then((m) => ({ default: m.DataCheckerView }))
 );
+const FileStatusView = lazy(() =>
+  import('./components/FileStatusView').then((m) => ({ default: m.FileStatusView }))
+);
 const DrawingReaderView = lazy(() =>
   import('./components/DrawingReaderView').then((m) => ({ default: m.DrawingReaderView }))
 );
@@ -46,6 +49,7 @@ import {
   SavedReportEntry,
   TaskItem,
   ThemeConfig,
+  TrackedNocFile,
 } from './types';
 import {
   getSurfaceClasses,
@@ -56,6 +60,7 @@ import {
   loadSavedPresets,
   loadSavedReports,
   loadTasks,
+  loadTrackedFiles,
   saveChatMessages,
   saveConfig,
   saveLinks,
@@ -63,6 +68,7 @@ import {
   saveSavedPresets,
   saveSavedReports,
   saveTasks,
+  saveTrackedFiles,
 } from './utils/storage';
 
 const RADIUS_MAP = {
@@ -78,6 +84,7 @@ export default function App() {
   const [notes, setNotes] = useState<string>(() => loadNotes());
   const [savedPresets, setSavedPresets] = useState<SavedPreset[]>(() => loadSavedPresets());
   const [savedReports, setSavedReports] = useState<SavedReportEntry[]>(() => loadSavedReports());
+  const [trackedFiles, setTrackedFiles] = useState<TrackedNocFile[]>(() => loadTrackedFiles());
   const [selectedState, setSelectedState] = useState<string>('Telangana');
   const [language, setLanguage] = useState<LanguageCode>('en');
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
@@ -154,6 +161,10 @@ export default function App() {
   useEffect(() => {
     saveSavedReports(savedReports);
   }, [savedReports]);
+
+  useEffect(() => {
+    saveTrackedFiles(trackedFiles);
+  }, [trackedFiles]);
 
   // Close drawer on Escape
   useEffect(() => {
@@ -239,10 +250,25 @@ export default function App() {
     );
   };
 
+  const handleSaveTrackedFile = (entry: TrackedNocFile) => {
+    setTrackedFiles((prev) => [entry, ...prev].slice(0, 60));
+  };
+
+  const handleUpdateTrackedFile = (id: string, patch: Partial<TrackedNocFile>) => {
+    setTrackedFiles((prev) =>
+      prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
+    );
+  };
+
+  const handleDeleteTrackedFile = (id: string) => {
+    setTrackedFiles((prev) => prev.filter((f) => f.id !== id));
+  };
+
   const navItems: { id: ActiveTab; label: string }[] = [
     { id: 'home', label: 'Home' },
     { id: 'agent', label: 'NOC Agent' },
     { id: 'checker', label: 'Data Checker' },
+    { id: 'status', label: 'File Status' },
     { id: 'drawings', label: 'Drawing Reader' },
     { id: 'portals', label: 'State Portals' },
     { id: 'orders', label: 'Govt Orders' },
@@ -280,7 +306,7 @@ export default function App() {
             </button>
 
             {/* Zone 2: Concise single-line navigation links */}
-            <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
+            <nav className="hidden md:flex items-center gap-5 lg:gap-7" aria-label="Primary navigation">
               {navItems.map((item) => {
                 const active = activeTab === item.id;
                 return (
@@ -387,6 +413,18 @@ export default function App() {
                 onDeleteReport={handleDeleteReport}
                 onClearReports={handleClearReports}
                 onUpdateAppliedFixes={handleUpdateAppliedFixes}
+              />
+            )}
+
+            {activeTab === 'status' && (
+              <FileStatusView
+                config={config}
+                selectedState={selectedState}
+                onStateChange={setSelectedState}
+                trackedFiles={trackedFiles}
+                onSaveTrackedFile={handleSaveTrackedFile}
+                onUpdateTrackedFile={handleUpdateTrackedFile}
+                onDeleteTrackedFile={handleDeleteTrackedFile}
               />
             )}
 

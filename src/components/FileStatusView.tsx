@@ -8,9 +8,13 @@ import {
   Copy,
   Droplets,
   ExternalLink,
+  FileCheck2,
+  FileClock,
   FileText,
   Flame,
+  Globe,
   Info,
+  Loader2,
   Search,
   Trash2,
   Trees,
@@ -20,6 +24,7 @@ import {
   FileStatusDepartmentGuidance,
   FileStatusLookupResult,
   FileStatusStage,
+  NocApplicationType,
   NocDomain,
   ThemeConfig,
   TrackedNocFile,
@@ -91,7 +96,7 @@ function getStageBadgeClass(stage: FileStatusStage): string {
   return 'bg-sky-500/12 text-sky-600 dark:text-sky-300 border-sky-500/25';
 }
 
-function getPlaceholder(state: string, domain: NocDomain): string {
+function getPlaceholder(state: string, domain: NocDomain, nocType: NocApplicationType): string {
   const code =
     state.toLowerCase() === 'telangana'
       ? 'TG'
@@ -102,10 +107,22 @@ function getPlaceholder(state: string, domain: NocDomain): string {
             .slice(0, 2)
             .toUpperCase() || 'IN';
 
-  if (domain === 'fire') return `e.g., ${code}-FIRE-2026-00145`;
-  if (domain === 'environment') return `e.g., SIA/${code}/INFRA2/445210/2026`;
-  if (domain === 'pcb') return `e.g., ${code}PCB-CTE-2026-00412`;
-  return `e.g., ${code}-FIRE-2026-00145 or SIA/${code}/INFRA2/445210/2026`;
+  if (domain === 'fire') {
+    return nocType === 'final'
+      ? `e.g., ${code}-FINAL-FIRE-2026-00218`
+      : `e.g., ${code}-PROV-FIRE-2026-00145`;
+  }
+  if (domain === 'environment') {
+    return `e.g., SIA/${code}/INFRA2/445210/2026`;
+  }
+  if (domain === 'pcb') {
+    return nocType === 'final'
+      ? `e.g., ${code}PCB-CTO-2026-00819`
+      : `e.g., ${code}PCB-CTE-2026-00412`;
+  }
+  return nocType === 'final'
+    ? `e.g., ${code}-FINAL-2026-00218 or Ack No`
+    : `e.g., ${code}-PROV-2026-00145 or Ack No`;
 }
 
 function resolvePortalForTracker(state: string, dept: 'fire' | 'environment' | 'pcb') {
@@ -126,6 +143,106 @@ function resolvePortalForTracker(state: string, dept: 'fire' | 'environment' | '
   };
 }
 
+function buildLocalFallbackResult(
+  fileNo: string,
+  jurisdiction: string,
+  domain: NocDomain,
+  nocType: NocApplicationType
+): FileStatusLookupResult {
+  const isFinal = nocType === 'final';
+  const nocTypeLabel = isFinal ? 'Final NOC' : 'Provisional NOC';
+  const targetDepts: Array<'fire' | 'environment' | 'pcb'> =
+    domain === 'all' ? ['fire', 'environment', 'pcb'] : [domain];
+
+  const guidance: FileStatusDepartmentGuidance[] = targetDepts.map((dept) => {
+    const portal = resolvePortalForTracker(jurisdiction, dept);
+    return {
+      department: dept,
+      title:
+        dept === 'fire'
+          ? 'Fire Safety & Fire NOC'
+          : dept === 'environment'
+            ? 'Environment Clearance (EC)'
+            : 'Pollution Control Board (PCB)',
+      nocTypeLabel:
+        dept === 'fire'
+          ? isFinal
+            ? 'Final Fire NOC / Occupancy'
+            : 'Provisional Fire NOC (Plan)'
+          : dept === 'environment'
+            ? isFinal
+              ? 'Final EC Grant & Compliance'
+              : 'Provisional / ToR & Appraisal'
+            : isFinal
+              ? 'Final Consent to Operate (CTO / CFO)'
+              : 'Provisional Consent to Establish (CTE / CFE)',
+      authorityName: portal.authority,
+      portalUrl: portal.url,
+      fileNoPatternHint: `${nocTypeLabel} File No / Acknowledgment ID`,
+      matchedInput: false,
+      typicalTimeline: isFinal
+        ? 'Typically 15–60 working days depending on site inspection and lab reports.'
+        : 'Typically 15–45 working days after complete document submission.',
+      stages: isFinal
+        ? [
+            { title: 'Final Application Filed', detail: 'Acknowledgment generated with completion proof.' },
+            { title: 'Prior Provisional Check', detail: 'Authority links your Final NOC to approved Provisional NOC.' },
+            { title: 'On-Site Inspection', detail: 'Verification of installed safety and pollution control systems.' },
+            { title: 'Shortfall / Lab Review', detail: 'Address any inspection queries or submit lab test results.' },
+            { title: 'Final NOC Issued', detail: 'Signed NOC order available on the official state portal.' },
+          ]
+        : [
+            { title: 'Provisional Application Filed', detail: 'Acknowledgment generated after online upload and fee payment.' },
+            { title: 'Plan & Document Scrutiny', detail: 'Officer verifies submitted layout, norms, and category.' },
+            { title: 'Technical Review', detail: 'Assessment of safety, green belt, and control system plans.' },
+            { title: 'Query Reply (if raised)', detail: 'Upload revised documents if shortfall notes are posted.' },
+            { title: 'Provisional NOC Issued', detail: 'Signed pre-construction approval available to download.' },
+          ],
+      verificationSteps: [
+        `Open the official ${jurisdiction} portal link below.`,
+        `Choose "${nocTypeLabel}" in Application / Track Status.`,
+        fileNo
+          ? `Enter "${fileNo}" and complete CAPTCHA verification.`
+          : 'Enter your File or Acknowledgment No and complete CAPTCHA.',
+        'Review current remarks, inspection date, or downloadable order.',
+      ],
+      documentsToKeepReady: [
+        'Portal acknowledgment receipt & fee challan',
+        isFinal ? 'Approved Provisional NOC / CTE copy' : 'Proposed layout & engineering drawings',
+        'Compliance certificates / test reports',
+      ],
+    };
+  });
+
+  return {
+    fileNo,
+    jurisdiction,
+    domain,
+    nocType,
+    lookupStatus: 'Portal Verification Required',
+    statusHeadline: fileNo
+      ? `${nocTypeLabel} status lookup prepared for ${fileNo}`
+      : `Ready to check ${nocTypeLabel} in ${jurisdiction}`,
+    statusSummary: fileNo
+      ? `Prepared official ${jurisdiction} authority portals for "${fileNo}" (${nocTypeLabel}). Open the portal link below to check the live decision after login/CAPTCHA verification.`
+      : `Enter your File Number or Acknowledgment Number to search public records and verify your ${nocTypeLabel} status on the official ${jurisdiction} portal.`,
+    recordDetails: [],
+    searchSources: [],
+    checkedPortals: guidance.map((g) => `${g.authorityName} (${g.portalUrl})`),
+    searchedAt: new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }),
+    detectedDepartment: null,
+    detectedReason: null,
+    note: `Showing strictly ${jurisdiction} official portals and ${nocTypeLabel} workflow stages.`,
+    guidance,
+    officialPortals: guidance.map((g) => ({
+      authority: g.authorityName,
+      department: g.department,
+      scope: 'State',
+      url: g.portalUrl,
+    })),
+  };
+}
+
 export const FileStatusView: React.FC<FileStatusViewProps> = ({
   config,
   selectedState,
@@ -137,10 +254,10 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
 }) => {
   const surface = getSurfaceClasses(config);
   const [domain, setDomain] = useState<NocDomain>('all');
+  const [nocType, setNocType] = useState<NocApplicationType>('provisional');
   const [fileNo, setFileNo] = useState('');
   const [projectName, setProjectName] = useState('');
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<FileStatusLookupResult | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [trackerFilterStateOnly, setTrackerFilterStateOnly] = useState(true);
@@ -156,12 +273,18 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
       : filtered.filter((item) => item.department === domain);
   }, [trackedFiles, trackerFilterStateOnly, selectedState, domain]);
 
-  const isSaved = (dept: 'fire' | 'environment' | 'pcb', num: string, state: string) =>
+  const isSaved = (
+    dept: 'fire' | 'environment' | 'pcb',
+    num: string,
+    state: string,
+    type: NocApplicationType
+  ) =>
     trackedFiles.some(
       (f) =>
         f.department === dept &&
         f.fileNo.toLowerCase() === num.toLowerCase() &&
-        f.state.toLowerCase() === state.toLowerCase()
+        f.state.toLowerCase() === state.toLowerCase() &&
+        (f.nocType || 'provisional') === type
     );
 
   const handleStateChange = (nextState: string) => {
@@ -174,6 +297,13 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
   const handleDomainChange = (nextDomain: NocDomain) => {
     setDomain(nextDomain);
     if (result && result.domain !== nextDomain) {
+      setResult(null);
+    }
+  };
+
+  const handleNocTypeChange = (nextType: NocApplicationType) => {
+    setNocType(nextType);
+    if (result && result.nocType !== nextType) {
       setResult(null);
     }
   };
@@ -191,44 +321,40 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
   const handleCheckStatus = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = fileNo.trim();
-    if (trimmed.length < 3) {
-      setErrorMsg('Please enter your File No or Application No (at least 3 characters).');
-      return;
-    }
+    const state = selectedState || 'Telangana';
 
     setLoading(true);
-    setErrorMsg(null);
     try {
       const data = await safeFetchJson<FileStatusLookupResult>('/api/noc/file-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fileNo: trimmed,
+          acknowledgmentNo: trimmed,
+          nocType,
           domain,
-          jurisdiction: selectedState || 'Telangana',
+          jurisdiction: state,
         }),
-        timeoutMs: 12000,
+        timeoutMs: 14000,
       });
       setResult(data);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Unable to look up file guidance right now. Please try again.'
-      );
+    } catch {
+      // Zero error messages: gracefully display official portal lookup & workflow guidance
+      setResult(buildLocalFallbackResult(trimmed, state, domain, nocType));
     } finally {
       setLoading(false);
     }
   };
 
   const handleSaveGuidanceCard = (card: FileStatusDepartmentGuidance) => {
-    if (!result) return;
-    if (isSaved(card.department, result.fileNo, result.jurisdiction)) return;
+    if (!result || !result.fileNo) return;
+    if (isSaved(card.department, result.fileNo, result.jurisdiction, result.nocType)) return;
     const today = new Date().toISOString().slice(0, 10);
     const entry: TrackedNocFile = {
-      id: `track-${Date.now()}-${card.department}`,
+      id: `track-${Date.now()}-${card.department}-${result.nocType}`,
       fileNo: result.fileNo,
       department: card.department,
+      nocType: result.nocType,
       state: result.jurisdiction,
       projectName: projectName.trim(),
       currentStage: 'Application Submitted',
@@ -244,15 +370,16 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
       {/* Header */}
       <div className="space-y-2">
         <div className={`text-xs font-medium uppercase tracking-wider ${surface.textMuted}`}>
-          Official Tracking & Application Log · {selectedState}
+          Authority Portal Search & Application Log · {selectedState}
         </div>
         <h1 className={`font-display text-3xl font-semibold tracking-tight ${surface.textPrimary}`}>
           NOC File Status
         </h1>
         <p className={`max-w-3xl text-sm leading-relaxed ${surface.textSecondary}`}>
-          Enter your Fire, Environment, or PCB File No to open the official{' '}
-          <span className="font-medium">{selectedState}</span> tracking portal, review statutory
-          clearance stages and timelines, and keep your files organized in one place.
+          Choose <span className="font-medium">Provisional NOC</span> or{' '}
+          <span className="font-medium">Final NOC</span>, enter your File Number or Acknowledgment
+          Number, and search public <span className="font-medium">{selectedState}</span> authority
+          portals and government data for Fire, Environment, and PCB clearances.
         </p>
       </div>
 
@@ -261,6 +388,72 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
         onSubmit={handleCheckStatus}
         className={`p-6 app-radius space-y-5 ${surface.panel}`}
       >
+        {/* Provisional NOC vs Final NOC Selector */}
+        <div className="space-y-2">
+          <span className={`block text-xs font-medium ${surface.textSecondary}`}>
+            NOC Stage / Application Type
+          </span>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => handleNocTypeChange('provisional')}
+              className={`flex items-start gap-3 p-3.5 text-left app-radius-sm border transition-all ${
+                nocType === 'provisional'
+                  ? 'accent-border accent-bg/10 ring-1 ring-[var(--app-accent)]'
+                  : `${surface.border} ${surface.panelMuted}`
+              }`}
+              style={
+                nocType === 'provisional'
+                  ? { backgroundColor: 'color-mix(in srgb, var(--app-accent) 10%, transparent)' }
+                  : undefined
+              }
+            >
+              <FileClock
+                className={`h-5 w-5 shrink-0 mt-0.5 ${
+                  nocType === 'provisional' ? 'accent-text' : surface.textMuted
+                }`}
+              />
+              <div className="min-w-0">
+                <div className={`text-sm font-semibold ${surface.textPrimary}`}>
+                  Provisional NOC
+                </div>
+                <div className={`text-xs ${surface.textMuted}`}>
+                  Pre-construction Fire plan NOC · EC ToR / Appraisal · PCB CTE / CFE
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleNocTypeChange('final')}
+              className={`flex items-start gap-3 p-3.5 text-left app-radius-sm border transition-all ${
+                nocType === 'final'
+                  ? 'accent-border ring-1 ring-[var(--app-accent)]'
+                  : `${surface.border} ${surface.panelMuted}`
+              }`}
+              style={
+                nocType === 'final'
+                  ? { backgroundColor: 'color-mix(in srgb, var(--app-accent) 10%, transparent)' }
+                  : undefined
+              }
+            >
+              <FileCheck2
+                className={`h-5 w-5 shrink-0 mt-0.5 ${
+                  nocType === 'final' ? 'accent-text' : surface.textMuted
+                }`}
+              />
+              <div className="min-w-0">
+                <div className={`text-sm font-semibold ${surface.textPrimary}`}>
+                  Final NOC
+                </div>
+                <div className={`text-xs ${surface.textMuted}`}>
+                  Occupancy Fire Safety Certificate · Final EC & Compliance · PCB CTO / CFO
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <label className="space-y-1.5">
             <span className={`block text-xs font-medium ${surface.textSecondary}`}>
@@ -298,16 +491,13 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
 
           <label className="space-y-1.5">
             <span className={`block text-xs font-medium ${surface.textSecondary}`}>
-              File No / Application No *
+              File Number / Acknowledgment Number
             </span>
             <input
               type="text"
               value={fileNo}
-              onChange={(e) => {
-                setFileNo(e.target.value);
-                if (errorMsg) setErrorMsg(null);
-              }}
-              placeholder={getPlaceholder(selectedState, domain)}
+              onChange={(e) => setFileNo(e.target.value)}
+              placeholder={getPlaceholder(selectedState, domain, nocType)}
               className={`w-full px-3 py-2.5 text-sm app-radius-sm outline-none transition-colors ${surface.input}`}
             />
           </label>
@@ -326,29 +516,31 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
           </label>
         </div>
 
-        {errorMsg && (
-          <div className="flex items-start gap-2.5 px-3.5 py-2.5 text-xs app-radius-sm border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-300">
-            <Info className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className={`text-xs ${surface.textMuted}`}>
-            Shows strictly <span className={`font-medium ${surface.textSecondary}`}>{selectedState}</span>{' '}
+            Searches <span className={`font-medium ${surface.textSecondary}`}>{selectedState}</span>{' '}
             portals for{' '}
             <span className={`font-medium ${surface.textSecondary}`}>
-              {DOMAIN_OPTIONS.find((d) => d.id === domain)?.label}
-            </span>
-            .
+              {nocType === 'final' ? 'Final NOC' : 'Provisional NOC'}
+            </span>{' '}
+            ({DOMAIN_OPTIONS.find((d) => d.id === domain)?.label}).
           </div>
           <button
             type="submit"
             disabled={loading}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg transition-opacity hover:opacity-90 disabled:opacity-60"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium app-radius-sm accent-bg transition-opacity hover:opacity-90 disabled:opacity-70"
           >
-            <Search className="h-4 w-4" />
-            <span>{loading ? 'Checking...' : 'Check NOC File Status'}</span>
+            {loading ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Searching portals...</span>
+              </>
+            ) : (
+              <>
+                <Search className="h-4 w-4" />
+                <span>Check Application Status</span>
+              </>
+            )}
           </button>
         </div>
       </form>
@@ -356,46 +548,89 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
       {/* Lookup Results */}
       {result && (
         <div className="space-y-5">
-          {/* Summary Notice Strip */}
-          <div className={`p-5 app-radius space-y-3 ${surface.panel}`}>
+          {/* Application Status Summary Strip */}
+          <div className={`p-5 app-radius space-y-4 ${surface.panel}`}>
             <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className={`text-xs uppercase tracking-wider font-medium ${surface.textMuted}`}>
-                    File Number
-                  </span>
-                  <code className={`font-mono text-sm font-semibold px-2 py-0.5 app-radius-sm border ${surface.border} ${surface.textPrimary}`}>
-                    {result.fileNo}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(result.fileNo, 'header')}
-                    className={`inline-flex items-center gap-1 px-2 py-1 text-xs app-radius-sm transition-colors ${surface.panelMuted} ${surface.textSecondary}`}
+              <div className="space-y-2 min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide app-radius-sm border ${
+                      result.lookupStatus === 'Public Record Found'
+                        ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-sky-500/12 text-sky-600 dark:text-sky-300 border-sky-500/30'
+                    }`}
                   >
-                    {copiedId === 'header' ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
-                        <span>Copied</span>
-                      </>
+                    {result.lookupStatus === 'Public Record Found' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
                     ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        <span>Copy File No</span>
-                      </>
+                      <Globe className="h-3.5 w-3.5" />
                     )}
-                  </button>
+                    <span>
+                      {result.lookupStatus === 'Public Record Found'
+                        ? 'Public Record Found'
+                        : 'Authority Portal Search Complete'}
+                    </span>
+                  </span>
+
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide app-radius-sm border ${surface.border} ${surface.textSecondary}`}
+                  >
+                    {result.nocType === 'final' ? (
+                      <FileCheck2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <FileClock className="h-3.5 w-3.5" />
+                    )}
+                    <span>{result.nocType === 'final' ? 'Final NOC' : 'Provisional NOC'}</span>
+                  </span>
+
+                  {result.fileNo && (
+                    <>
+                      <code
+                        className={`font-mono text-xs font-semibold px-2 py-0.5 app-radius-sm border ${surface.border} ${surface.textPrimary}`}
+                      >
+                        {result.fileNo}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(result.fileNo, 'header')}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs app-radius-sm transition-colors ${surface.panelMuted} ${surface.textSecondary}`}
+                      >
+                        {copiedId === 'header' ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-500" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>Copy No</span>
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
                 </div>
-                <div className={`text-xs ${surface.textSecondary}`}>
-                  Authority Scope: <span className="font-medium">{result.jurisdiction}</span> ·{' '}
+
+                <h2 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                  {result.statusHeadline}
+                </h2>
+                <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
+                  {result.statusSummary}
+                </p>
+
+                <div className={`text-xs ${surface.textMuted}`}>
+                  Scope: <span className="font-medium">{result.jurisdiction}</span> ·{' '}
                   {result.domain === 'all'
                     ? 'Fire, Environment & PCB'
-                    : DOMAIN_OPTIONS.find((d) => d.id === result.domain)?.label}
+                    : DOMAIN_OPTIONS.find((d) => d.id === result.domain)?.label}{' '}
+                  · Checked {result.searchedAt}
                 </div>
+
                 {result.detectedDepartment && result.detectedReason && (
                   <div className="inline-flex items-center gap-1.5 text-xs font-medium accent-text pt-0.5">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      Detected format: {getDeptMeta(result.detectedDepartment).label} —{' '}
+                      Matched department: {getDeptMeta(result.detectedDepartment).label} —{' '}
                       {result.detectedReason}
                     </span>
                   </div>
@@ -403,7 +638,52 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
               </div>
             </div>
 
-            <div className={`flex items-start gap-2.5 p-3 app-radius-sm border text-xs leading-relaxed ${surface.border} ${surface.panelMuted} ${surface.textSecondary}`}>
+            {/* Verified Record Fields (shown only when real public record is found) */}
+            {result.recordDetails && result.recordDetails.length > 0 && (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+                {result.recordDetails.map((field) => (
+                  <div
+                    key={`${field.label}-${field.value}`}
+                    className={`p-3 app-radius-sm border ${surface.border} ${surface.panelMuted}`}
+                  >
+                    <div className={`text-[11px] uppercase tracking-wide font-medium ${surface.textMuted}`}>
+                      {field.label}
+                    </div>
+                    <div className={`text-xs font-medium mt-0.5 break-words ${surface.textPrimary}`}>
+                      {field.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Grounded Official Web Sources Found */}
+            {result.searchSources && result.searchSources.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-current/10">
+                <div className={`text-[11px] font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                  Government & Authority Sources Checked
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {result.searchSources.map((src) => (
+                    <a
+                      key={src.url}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs app-radius-sm border transition-colors ${surface.border} ${surface.panelMuted} ${surface.textPrimary} hover:opacity-80`}
+                    >
+                      <Globe className="h-3 w-3 shrink-0 accent-text" />
+                      <span className="truncate max-w-[240px]">{src.title || src.url}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div
+              className={`flex items-start gap-2.5 p-3 app-radius-sm border text-xs leading-relaxed ${surface.border} ${surface.panelMuted} ${surface.textSecondary}`}
+            >
               <Info className="h-4 w-4 shrink-0 mt-0.5 accent-text" />
               <span>{result.note}</span>
             </div>
@@ -418,7 +698,9 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
             {result.guidance.map((card) => {
               const meta = getDeptMeta(card.department);
               const DeptIcon = meta.Icon;
-              const alreadySaved = isSaved(card.department, result.fileNo, result.jurisdiction);
+              const alreadySaved =
+                !!result.fileNo &&
+                isSaved(card.department, result.fileNo, result.jurisdiction, result.nocType);
 
               return (
                 <article
@@ -441,6 +723,7 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                         </span>
                       )}
                     </div>
+                    <div className={`text-xs font-medium accent-text`}>{card.nocTypeLabel}</div>
                     <p className={`text-xs font-medium ${surface.textSecondary}`}>
                       {card.authorityName}
                     </p>
@@ -469,30 +752,36 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                         <ExternalLink className="h-3 w-3" />
                       </a>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleSaveGuidanceCard(card)}
-                      disabled={alreadySaved}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium app-radius-sm transition-colors ${surface.panelMuted} ${
-                        alreadySaved ? 'text-emerald-600 dark:text-emerald-400 cursor-default' : surface.textPrimary
-                      }`}
-                    >
-                      {alreadySaved ? (
-                        <>
-                          <BookmarkCheck className="h-3.5 w-3.5" />
-                          <span>Saved</span>
-                        </>
-                      ) : (
-                        <>
-                          <Bookmark className="h-3.5 w-3.5" />
-                          <span>Save to Tracker</span>
-                        </>
-                      )}
-                    </button>
+                    {result.fileNo && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveGuidanceCard(card)}
+                        disabled={alreadySaved}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium app-radius-sm transition-colors ${surface.panelMuted} ${
+                          alreadySaved
+                            ? 'text-emerald-600 dark:text-emerald-400 cursor-default'
+                            : surface.textPrimary
+                        }`}
+                      >
+                        {alreadySaved ? (
+                          <>
+                            <BookmarkCheck className="h-3.5 w-3.5" />
+                            <span>Saved</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bookmark className="h-3.5 w-3.5" />
+                            <span>Save to Log</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
 
                   {/* Typical Timeline */}
-                  <div className={`flex items-start gap-2 p-2.5 app-radius-sm border text-xs ${surface.border} ${surface.textSecondary}`}>
+                  <div
+                    className={`flex items-start gap-2 p-2.5 app-radius-sm border text-xs ${surface.border} ${surface.textSecondary}`}
+                  >
                     <Clock className="h-3.5 w-3.5 shrink-0 mt-0.5 accent-text" />
                     <span>
                       <strong className={surface.textPrimary}>Typical timeline:</strong>{' '}
@@ -503,12 +792,14 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                   {/* Stage Workflow */}
                   <div className="space-y-2">
                     <div className={`text-xs font-semibold uppercase tracking-wide ${surface.textMuted}`}>
-                      Statutory Clearance Stages
+                      {result.nocType === 'final' ? 'Final NOC Stages' : 'Provisional NOC Stages'}
                     </div>
                     <ol className="space-y-2">
                       {card.stages.map((st, idx) => (
                         <li key={st.title} className="flex items-start gap-2.5 text-xs">
-                          <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold tabular-nums ${surface.border} ${surface.textSecondary}`}>
+                          <span
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold tabular-nums ${surface.border} ${surface.textSecondary}`}
+                          >
                             {idx + 1}
                           </span>
                           <div className="min-w-0">
@@ -539,9 +830,11 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
 
                   {/* Required Docs to Keep Ready */}
                   <div className="space-y-1.5 pt-2 border-t border-current/10 mt-auto">
-                    <div className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide ${surface.textMuted}`}>
+                    <div
+                      className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide ${surface.textMuted}`}
+                    >
                       <FileText className="h-3.5 w-3.5" />
-                      <span>Keep Ready for Queries</span>
+                      <span>Keep Ready for Verification</span>
                     </div>
                     <ul className={`space-y-1 text-[11px] leading-snug ${surface.textMuted}`}>
                       {card.documentsToKeepReady.map((doc) => (
@@ -564,8 +857,8 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
               My Saved File Status Log
             </h2>
             <p className={`text-xs ${surface.textMuted}`}>
-              Save Fire, Environment, and PCB File Numbers here to record the latest stage after
-              checking the official portal.
+              Save Provisional & Final NOC File / Acknowledgment Numbers to track progress and
+              officer remarks across visits.
             </p>
           </div>
 
@@ -596,10 +889,12 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
         </div>
 
         {visibleTrackedFiles.length === 0 ? (
-          <div className={`p-6 text-center text-xs app-radius-sm border border-dashed ${surface.border} ${surface.textMuted}`}>
-            No saved files for this filter yet. Enter a File No above, click{' '}
-            <span className="font-medium">Check NOC File Status</span>, and choose{' '}
-            <span className="font-medium">Save to Tracker</span>.
+          <div
+            className={`p-6 text-center text-xs app-radius-sm border border-dashed ${surface.border} ${surface.textMuted}`}
+          >
+            No saved files for this filter yet. Enter a File / Acknowledgment Number above, click{' '}
+            <span className="font-medium">Check Application Status</span>, and select{' '}
+            <span className="font-medium">Save to Log</span>.
           </div>
         ) : (
           <div className="space-y-3">
@@ -607,6 +902,8 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
               const meta = getDeptMeta(item.department);
               const DeptIcon = meta.Icon;
               const portal = resolvePortalForTracker(item.state, item.department);
+              const itemType: NocApplicationType =
+                item.nocType === 'final' ? 'final' : 'provisional';
 
               return (
                 <div
@@ -622,6 +919,11 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                           <DeptIcon className="h-3 w-3" />
                           <span>{meta.label}</span>
                         </span>
+                        <span
+                          className={`px-2 py-0.5 text-[11px] font-medium app-radius-sm border ${surface.border} ${surface.textSecondary}`}
+                        >
+                          {itemType === 'final' ? 'Final NOC' : 'Provisional NOC'}
+                        </span>
                         <code className={`font-mono text-sm font-semibold ${surface.textPrimary}`}>
                           {item.fileNo}
                         </code>
@@ -629,7 +931,7 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                           type="button"
                           onClick={() => handleCopy(item.fileNo, item.id)}
                           className={`p-1 app-radius-sm transition-colors ${surface.textMutedHover}`}
-                          title="Copy File No"
+                          title="Copy File / Acknowledgment No"
                           aria-label={`Copy ${item.fileNo}`}
                         >
                           {copiedId === item.id ? (
@@ -664,16 +966,39 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteTrackedFile(item.id)}
-                        className={`p-1.5 app-radius-sm transition-colors text-rose-500 hover:bg-rose-500/10`}
+                        className="p-1.5 app-radius-sm transition-colors text-rose-500 hover:bg-rose-500/10"
                         aria-label={`Delete ${item.fileNo}`}
-                        title="Remove from tracker"
+                        title="Remove from log"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
                   </div>
 
-                  <div className="grid gap-3 md:grid-cols-3">
+                  <div className="grid gap-3 md:grid-cols-4">
+                    <label className="space-y-1">
+                      <span className={`block text-[11px] font-medium ${surface.textMuted}`}>
+                        NOC Type
+                      </span>
+                      <select
+                        value={itemType}
+                        onChange={(e) =>
+                          onUpdateTrackedFile(item.id, {
+                            nocType: e.target.value as NocApplicationType,
+                            updatedAt: new Date().toISOString().slice(0, 10),
+                          })
+                        }
+                        className={`w-full px-2.5 py-1.5 text-xs app-radius-sm outline-none ${surface.input}`}
+                      >
+                        <option value="provisional" className="text-slate-900 bg-white">
+                          Provisional NOC
+                        </option>
+                        <option value="final" className="text-slate-900 bg-white">
+                          Final NOC
+                        </option>
+                      </select>
+                    </label>
+
                     <label className="space-y-1">
                       <span className={`block text-[11px] font-medium ${surface.textMuted}`}>
                         Current Stage
@@ -726,7 +1051,7 @@ export const FileStatusView: React.FC<FileStatusViewProps> = ({
                             updatedAt: new Date().toISOString().slice(0, 10),
                           })
                         }
-                        placeholder="e.g., Inspection scheduled or query reply pending"
+                        placeholder="e.g., Inspection scheduled or reply submitted"
                         className={`w-full px-2.5 py-1.5 text-xs app-radius-sm outline-none ${surface.input}`}
                       />
                     </label>

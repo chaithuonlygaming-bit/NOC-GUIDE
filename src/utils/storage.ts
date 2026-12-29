@@ -323,6 +323,10 @@ export function loadTrackedFiles(): TrackedNocFile[] {
       )
       .map((entry) => ({
         ...entry,
+        nocType:
+          entry.nocType === 'final' || entry.nocType === 'provisional'
+            ? entry.nocType
+            : 'provisional',
         projectName: typeof entry.projectName === 'string' ? entry.projectName : '',
         currentStage: VALID_FILE_STAGES.has(entry.currentStage)
           ? entry.currentStage

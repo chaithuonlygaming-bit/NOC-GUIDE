@@ -309,10 +309,13 @@ export type FileStatusStage =
   | 'NOC Approved'
   | 'Rejected / Resubmit';
 
+export type NocApplicationType = 'provisional' | 'final';
+
 export interface TrackedNocFile {
   id: string;
   fileNo: string;
   department: 'fire' | 'environment' | 'pcb';
+  nocType?: NocApplicationType;
   state: string;
   projectName: string;
   currentStage: FileStatusStage;
@@ -324,6 +327,7 @@ export interface TrackedNocFile {
 export interface FileStatusDepartmentGuidance {
   department: 'fire' | 'environment' | 'pcb';
   title: string;
+  nocTypeLabel: string;
   authorityName: string;
   portalUrl: string;
   secondaryPortalUrl?: string;
@@ -340,6 +344,14 @@ export interface FileStatusLookupResult {
   fileNo: string;
   jurisdiction: string;
   domain: NocDomain;
+  nocType: NocApplicationType;
+  lookupStatus: 'Public Record Found' | 'Portal Verification Required';
+  statusHeadline: string;
+  statusSummary: string;
+  recordDetails: Array<{ label: string; value: string }>;
+  searchSources: GroundedSource[];
+  checkedPortals: string[];
+  searchedAt: string;
   detectedDepartment: 'fire' | 'environment' | 'pcb' | null;
   detectedReason: string | null;
   note: string;

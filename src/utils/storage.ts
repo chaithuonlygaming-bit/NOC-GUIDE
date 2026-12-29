@@ -331,6 +331,7 @@ export function loadTrackedFiles(): TrackedNocFile[] {
         currentStage: VALID_FILE_STAGES.has(entry.currentStage)
           ? entry.currentStage
           : 'Application Submitted',
+        currentHolder: typeof entry.currentHolder === 'string' ? entry.currentHolder : '',
         appliedDate: typeof entry.appliedDate === 'string' ? entry.appliedDate : '',
         notes: typeof entry.notes === 'string' ? entry.notes : '',
         updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : '',

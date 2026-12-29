@@ -311,6 +311,13 @@ export type FileStatusStage =
 
 export type NocApplicationType = 'provisional' | 'final';
 
+export interface FileDeskStep {
+  desk: string;
+  roleTitle: string;
+  typicalDays: string;
+  action: string;
+}
+
 export interface TrackedNocFile {
   id: string;
   fileNo: string;
@@ -319,6 +326,7 @@ export interface TrackedNocFile {
   state: string;
   projectName: string;
   currentStage: FileStatusStage;
+  currentHolder?: string;
   appliedDate: string;
   notes: string;
   updatedAt: string;
@@ -335,6 +343,7 @@ export interface FileStatusDepartmentGuidance {
   fileNoPatternHint: string;
   matchedInput: boolean;
   typicalTimeline: string;
+  officerChain: FileDeskStep[];
   stages: Array<{ title: string; detail: string }>;
   verificationSteps: string[];
   documentsToKeepReady: string[];
@@ -348,6 +357,11 @@ export interface FileStatusLookupResult {
   lookupStatus: 'Public Record Found' | 'Portal Verification Required';
   statusHeadline: string;
   statusSummary: string;
+  verifiedHolder?: string | null;
+  verifiedStatus?: string | null;
+  verifiedActionPending?: string | null;
+  verifiedLastUpdated?: string | null;
+  portalAccessNote?: string;
   recordDetails: Array<{ label: string; value: string }>;
   searchSources: GroundedSource[];
   checkedPortals: string[];

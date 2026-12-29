@@ -1801,6 +1801,7 @@ async function createServer() {
         nocTypeLabel: string;
         fileNoPatternHint: string;
         typicalTimeline: string;
+        officerChain: Array<{ desk: string; roleTitle: string; typicalDays: string; action: string }>;
         stages: Array<{ title: string; detail: string }>;
         verificationSteps: string[];
         defaultDocs: string[];
@@ -1815,6 +1816,21 @@ async function createServer() {
         typicalTimeline: isFinal
           ? 'Typically 15–30 working days after fire system installation and site inspection.'
           : 'Typically 15–21 working days after plan upload and statutory fee payment.',
+        officerChain: isFinal
+          ? [
+              { desk: 'Desk 1', roleTitle: 'Online Intake / Assistant Fire Officer (AFO)', typicalDays: '1–2 days', action: 'Verifies fee payment, Provisional NOC copy, and completion documents.' },
+              { desk: 'Desk 2', roleTitle: 'Station Fire Officer (SFO) / Inspecting Officer', typicalDays: '5–10 days', action: 'Conducts on-site inspection of hydrants, sprinklers, pumps, alarms, and exits.' },
+              { desk: 'Desk 3', roleTitle: 'District Fire Officer (DFO)', typicalDays: '3–5 days', action: 'Reviews inspection report, pressure tests, and shortfall compliance.' },
+              { desk: 'Desk 4', roleTitle: 'Regional Fire Officer (RFO)', typicalDays: '3–5 days', action: 'Endorses compliance for high-rise / special occupancy buildings.' },
+              { desk: 'Desk 5', roleTitle: `Director General (DG) — ${jurisdiction} Fire Services`, typicalDays: '3–7 days', action: 'Approves and digitally signs Final Fire Safety Certificate / NOC.' },
+            ]
+          : [
+              { desk: 'Desk 1', roleTitle: 'Online Intake / Scrutiny Clerk', typicalDays: '1–2 days', action: 'Checks portal fee receipt, ownership proof, and plan upload completeness.' },
+              { desk: 'Desk 2', roleTitle: 'Station / Assistant Fire Officer (SFO / AFO)', typicalDays: '3–5 days', action: 'Performs initial NBC Part 4 drawing check (setbacks, road width, exits).' },
+              { desk: 'Desk 3', roleTitle: 'District Fire Officer (DFO)', typicalDays: '4–6 days', action: 'Verifies tank capacity, pump rating, hydrant/sprinkler layout, or raises shortfall.' },
+              { desk: 'Desk 4', roleTitle: 'Regional Fire Officer (RFO)', typicalDays: '3–4 days', action: 'Scrutinizes high-rise / major commercial building proposals.' },
+              { desk: 'Desk 5', roleTitle: `Director General (DG) — ${jurisdiction} Fire Services`, typicalDays: '3–5 days', action: 'Issues signed Provisional Fire NOC for building permission.' },
+            ],
         stages: isFinal
           ? [
               { title: 'Final Application & Completion Upload', detail: 'Acknowledgment generated with installed firefighting compliance report.' },
@@ -1831,12 +1847,10 @@ async function createServer() {
               { title: 'Provisional Fire NOC Issued', detail: 'Signed pre-construction Provisional NOC issued for building permission approval.' },
             ],
         verificationSteps: [
-          `Open the official ${jurisdiction} Fire Services portal link below.`,
-          `Select "${isFinal ? 'Final NOC / Occupancy' : 'Provisional NOC'}" under Application / Track Status.`,
-          fileNo
-            ? `Enter File / Acknowledgment No "${fileNo}" and complete portal CAPTCHA.`
-            : 'Enter your File or Acknowledgment No and complete portal CAPTCHA.',
-          'Check for any open shortfall notice, inspection schedule, or downloadable signed NOC.',
+          `Confirm your ${jurisdiction} Fire Services application reference (${fileNo || 'Ack / File No'}).`,
+          'Match your current file date against the 5-desk officer chain above to see which officer typically holds it.',
+          'Tap any desk above to record where your file currently sits inside My Saved File Status Log.',
+          'Use the official portal link only when downloading the signed PDF or responding to a private shortfall notice.',
         ],
         defaultDocs: isFinal
           ? [
@@ -1861,6 +1875,19 @@ async function createServer() {
         typicalTimeline: isFinal
           ? 'Post-appraisal SEIAA decision commonly 30–45 days; six-monthly compliance filed twice yearly.'
           : 'ToR / Category B2 screening commonly 45–90 days; B1/A depends on EIA & public hearing.',
+        officerChain: isFinal
+          ? [
+              { desk: 'Desk 1', roleTitle: 'PARIVESH Secretariat / Nodal Officer', typicalDays: '2–5 days', action: 'Checks final SEAC/EAC recommendation file and uploaded compliance replies.' },
+              { desk: 'Desk 2', roleTitle: `Member Secretary — SEIAA ${jurisdiction}`, typicalDays: '7–14 days', action: 'Verifies EMP budget, green belt, STP conditions, and prepares agenda note.' },
+              { desk: 'Desk 3', roleTitle: `SEIAA / MoEFCC Authority Committee`, typicalDays: '15–30 days', action: 'Reviews recommendation and records final EC grant or clarification decision.' },
+              { desk: 'Desk 4', roleTitle: 'Regional Office (IRO / MoEFCC) Compliance Desk', typicalDays: 'Every 6 months', action: 'Tracks post-EC six-monthly compliance reports and site monitoring.' },
+            ]
+          : [
+              { desk: 'Desk 1', roleTitle: 'PARIVESH Portal / Scrutiny Desk', typicalDays: '2–5 days', action: 'Assigns Proposal No and routes file to state SEIAA or central MoEFCC.' },
+              { desk: 'Desk 2', roleTitle: `Member Secretary — SEAC ${jurisdiction}`, typicalDays: '7–15 days', action: 'Screens Form 1/1A for completeness and raises EDS (if missing).' },
+              { desk: 'Desk 3', roleTitle: 'SEAC / EAC Technical Appraisal Committee', typicalDays: '30–60 days', action: 'Conducts project presentation, EIA/EMP review, and issues ADS or recommends EC.' },
+              { desk: 'Desk 4', roleTitle: `Member Secretary — SEIAA ${jurisdiction}`, typicalDays: '7–15 days', action: 'Forwards SEAC minutes and draft conditions to SEIAA for final approval.' },
+            ],
         stages: isFinal
           ? [
               { title: 'SEAC Recommendation Forwarded', detail: 'Appraisal minutes and recommended EC conditions submitted to SEIAA.' },
@@ -1877,14 +1904,10 @@ async function createServer() {
               { title: 'Recommendation for Final EC', detail: 'Committee minutes recorded recommending grant, deferment, or clarification.' },
             ],
         verificationSteps: [
-          'Open the official PARIVESH portal link below.',
-          'Click "Track Your Proposal" and choose State SEIAA or Central MoEFCC.',
-          fileNo
-            ? `Enter Proposal / File No "${fileNo}" and verify CAPTCHA.`
-            : 'Enter your Proposal / File No and verify CAPTCHA.',
-          isFinal
-            ? 'Open the EC Letter / Compliance tab to view final grant order and conditions.'
-            : 'Open the Timeline / Minutes tab to view EDS/ADS queries and SEAC agenda status.',
+          `Confirm your PARIVESH Proposal / File No (${fileNo || 'SIA/...'}) for ${jurisdiction}.`,
+          'Track which desk holds the proposal across Member Secretary, SEAC, and SEIAA above.',
+          'Tap the active desk above to save your exact current file location in My Saved File Status Log.',
+          'Published EC grant letters and meeting minutes are automatically shown here whenever indexed online.',
         ],
         defaultDocs: isFinal
           ? [
@@ -1909,6 +1932,20 @@ async function createServer() {
         typicalTimeline: isFinal
           ? 'Typically 30–60 days after ETP/STP commissioning inspection and verified lab reports.'
           : 'Red ~45–60 days, Orange ~30–45 days, Green ~20–30 days from complete CTE filing.',
+        officerChain: isFinal
+          ? [
+              { desk: 'Desk 1', roleTitle: 'Regional Office (RO) Intake / Assistant EE', typicalDays: '2–4 days', action: 'Verifies CTO/CFO fee, approved CTE copy, and commissioning documents.' },
+              { desk: 'Desk 2', roleTitle: 'Environmental Engineer (EE) — Regional Office', typicalDays: '7–14 days', action: 'Inspects ETP/STP/APCD operation and arranges effluent & stack sampling.' },
+              { desk: 'Desk 3', roleTitle: 'Board Lab / Monitoring Analyst', typicalDays: '5–10 days', action: 'Analyzes sample BOD/COD/TSS/pH, PM/SO2/NOx, and noise test values.' },
+              { desk: 'Desk 4', roleTitle: 'Zonal Officer (ZO) / Joint Chief Env. Engineer (JCEE)', typicalDays: '5–10 days', action: 'Evaluates inspection + lab report for Orange/Red category files.' },
+              { desk: 'Desk 5', roleTitle: `Member Secretary / Consent Committee — ${jurisdiction} PCB`, typicalDays: '7–14 days', action: 'Grants and issues digitally signed CTO / CFO consent order.' },
+            ]
+          : [
+              { desk: 'Desk 1', roleTitle: 'OCMMS Intake / Assistant Environmental Engineer (AEE)', typicalDays: '2–4 days', action: 'Verifies capital investment certificate, category fee, and water balance.' },
+              { desk: 'Desk 2', roleTitle: 'Environmental Engineer (EE) — Regional Office', typicalDays: '5–10 days', action: 'Checks siting distance norms, proposed plot, and drainage/buffer zone.' },
+              { desk: 'Desk 3', roleTitle: 'Zonal Officer (ZO) / Senior Env. Engineer (SEE)', typicalDays: '5–10 days', action: 'Reviews proposed ETP/STP, air pollution controls, and waste plan.' },
+              { desk: 'Desk 4', roleTitle: `Member Secretary / Technical Committee — ${jurisdiction} PCB`, typicalDays: '7–14 days', action: 'Issues signed CTE / CFE establishment consent order.' },
+            ],
         stages: isFinal
           ? [
               { title: 'CTO / CFO Application Filed', detail: 'Acknowledgment generated with commissioning proof and category consent fee.' },
@@ -1925,14 +1962,10 @@ async function createServer() {
               { title: 'Provisional CTE / CFE Issued', detail: 'Establishment permission issued before starting civil construction / machinery.' },
             ],
         verificationSteps: [
-          `Open the official ${jurisdiction} Pollution Control Board portal link below.`,
-          `Log in to OCMMS / Consent Dashboard and select "${isFinal ? 'CTO / CFO' : 'CTE / CFE'}" status.`,
-          fileNo
-            ? `Enter File / Acknowledgment No "${fileNo}" and complete OTP / CAPTCHA.`
-            : 'Enter your File or Acknowledgment No and complete OTP / CAPTCHA.',
-          isFinal
-            ? 'Check inspection remarks, lab report upload status, or downloadable CTO order.'
-            : 'Check siting queries, fee balance notices, or downloadable CTE order.',
+          `Confirm your ${jurisdiction} PCB File / Acknowledgment No (${fileNo || 'CTE/CTO ID'}).`,
+          'Review the Regional → Zonal → Member Secretary desk chain above to locate your stage.',
+          'Tap the current officer/desk to keep an exact record inside My Saved File Status Log.',
+          'Use the official OCMMS portal only if answering a private query or downloading the signed order.',
         ],
         defaultDocs: isFinal
           ? [
@@ -1983,6 +2016,7 @@ async function createServer() {
         fileNoPatternHint: meta.fileNoPatternHint,
         matchedInput: detectedDepartment === dept,
         typicalTimeline: meta.typicalTimeline,
+        officerChain: meta.officerChain,
         stages: meta.stages,
         verificationSteps: meta.verificationSteps,
         documentsToKeepReady: docs,
@@ -2003,15 +2037,20 @@ async function createServer() {
         domain,
         nocType,
         lookupStatus: 'Portal Verification Required',
-        statusHeadline: `Ready to check ${nocTypeLabel} in ${jurisdiction}`,
-        statusSummary: `Enter your File Number or Acknowledgment Number from your ${jurisdiction} portal receipt to search public government records and open the official tracking portal.`,
+        statusHeadline: `Ready to trace ${nocTypeLabel} desk status in ${jurisdiction}`,
+        statusSummary: `Enter your File Number or Acknowledgment Number to search public ${jurisdiction} government records and view the exact officer / desk routing chain for ${nocTypeLabel}.`,
+        verifiedHolder: null,
+        verifiedStatus: null,
+        verifiedActionPending: null,
+        verifiedLastUpdated: null,
+        portalAccessNote: `Shows the exact ${nocTypeLabel} officer & desk chain for ${jurisdiction} right here.`,
         recordDetails: [],
         searchSources: [],
         checkedPortals,
         searchedAt,
         detectedDepartment: null,
         detectedReason: null,
-        note: `Showing official ${nocTypeLabel} portals and clearance stages strictly for ${jurisdiction}.`,
+        note: `Showing strictly ${jurisdiction} ${nocTypeLabel} authority desks and clearance stages.`,
         guidance,
         officialPortals,
       });
@@ -2021,8 +2060,13 @@ async function createServer() {
     // Attempt real live grounded search on official authority portals & public government data
     let lookupStatus: 'Public Record Found' | 'Portal Verification Required' =
       'Portal Verification Required';
-    let statusHeadline = `${nocTypeLabel} status lookup prepared for ${fileNo}`;
-    let statusSummary = `Searched public ${jurisdiction} authority records and government portals for "${fileNo}" (${nocTypeLabel}). This number is not publicly indexed — open the official ${jurisdiction} portal link below to view the live decision after login/CAPTCHA verification.`;
+    let statusHeadline = `${nocTypeLabel} file lookup for ${fileNo}`;
+    let statusSummary = `Public ${jurisdiction} government portals restrict live individual officer/desk tracking behind login and CAPTCHA, so the exact person holding "${fileNo}" is not publicly exposed. Use the inline ${nocTypeLabel} Officer & Desk Chain below to track which desk handles each stage and save your current desk right here.`;
+    let verifiedHolder: string | null = null;
+    let verifiedStatus: string | null = null;
+    let verifiedActionPending: string | null = null;
+    let verifiedLastUpdated: string | null = null;
+    const portalAccessNote = `Government portals (${jurisdiction}) protect applicant-specific officer assignment behind login/CAPTCHA and block automated lookups (HTTP 403 / no public status API), so unverified officer names are never guessed.`;
     let recordDetails: Array<{ label: string; value: string }> = [];
     let searchSources: Array<{ url: string; title: string; isOfficial?: boolean }> = [];
 
@@ -2051,16 +2095,21 @@ async function createServer() {
           `- State Authority: ${jurisdiction}`,
           `- Control Board Scope: ${domain === 'all' ? 'Fire, Environment, and PCB' : domain.toUpperCase()}`,
           '',
+          'Extract who/which desk currently holds the file ONLY if explicitly published in a real public government record (e.g., SEAC/SEIAA minutes, EC grant letter, PCB order, or Fire NOC registry).',
           'STRICT TRUTHFULNESS RULES:',
-          '- Return recordFound: true ONLY if an actual public government page, EC grant letter, SEAC/SEIAA agenda minutes, PCB consent order, or Fire NOC registry explicitly mentions this exact file/acknowledgment number.',
-          '- NEVER invent, guess, or fabricate an approval status, date, applicant name, officer name, or order number.',
-          '- If this exact number is NOT publicly indexed (normal for private login/CAPTCHA-protected portal files), set recordFound: false and state plainly that live status must be viewed on the official state portal.',
+          '- Return recordFound: true ONLY if an actual public government page explicitly contains this exact file/acknowledgment number.',
+          '- NEVER invent, guess, or fabricate an officer name, desk, approval status, date, or order number.',
+          '- If not publicly indexed, set recordFound: false and leave currentHolder/currentStatus/actionPending/lastUpdated as null.',
           '',
           'Reply with ONLY a valid JSON object (no markdown fences):',
           '{',
           '  "recordFound": boolean,',
           '  "statusHeadline": "short factual status line",',
-          '  "statusSummary": "1-2 concise factual sentences strictly describing what was found or that the number is not publicly indexed",',
+          '  "statusSummary": "1-2 concise factual sentences",',
+          '  "currentHolder": "exact published officer/desk/committee or null",',
+          '  "currentStatus": "exact published stage/decision or null",',
+          '  "actionPending": "exact published query/next step or null",',
+          '  "lastUpdated": "exact published date or null",',
           '  "recordDetails": [{ "label": "Field", "value": "Exact public value found" }]',
           '}',
         ].join('\n');
@@ -2070,7 +2119,7 @@ async function createServer() {
             model: RULES_DATA.models.dailyUpdates,
             input: searchPrompt,
             system_instruction:
-              'You are a factual Indian government public-record lookup assistant. Never fabricate approval statuses, dates, or application details. Output valid JSON only.',
+              'You are a factual Indian government public-record lookup assistant. Never fabricate officer names, file holders, statuses, or dates. Output valid JSON only.',
             tools: [{ type: 'google_search' }],
             generation_config: { thinking_level: 'minimal' },
             store: false,
@@ -2090,6 +2139,10 @@ async function createServer() {
               recordFound?: unknown;
               statusHeadline?: unknown;
               statusSummary?: unknown;
+              currentHolder?: unknown;
+              currentStatus?: unknown;
+              actionPending?: unknown;
+              lastUpdated?: unknown;
               recordDetails?: unknown;
             };
             const hasVerifiedRecord = parsed.recordFound === true && searchSources.length > 0;
@@ -2100,6 +2153,18 @@ async function createServer() {
               }
               if (typeof parsed.statusSummary === 'string' && parsed.statusSummary.trim()) {
                 statusSummary = parsed.statusSummary.trim().slice(0, 500);
+              }
+              if (typeof parsed.currentHolder === 'string' && parsed.currentHolder.trim()) {
+                verifiedHolder = parsed.currentHolder.trim().slice(0, 160);
+              }
+              if (typeof parsed.currentStatus === 'string' && parsed.currentStatus.trim()) {
+                verifiedStatus = parsed.currentStatus.trim().slice(0, 140);
+              }
+              if (typeof parsed.actionPending === 'string' && parsed.actionPending.trim()) {
+                verifiedActionPending = parsed.actionPending.trim().slice(0, 200);
+              }
+              if (typeof parsed.lastUpdated === 'string' && parsed.lastUpdated.trim()) {
+                verifiedLastUpdated = parsed.lastUpdated.trim().slice(0, 80);
               }
               if (Array.isArray(parsed.recordDetails)) {
                 recordDetails = parsed.recordDetails
@@ -2143,6 +2208,11 @@ async function createServer() {
       lookupStatus,
       statusHeadline,
       statusSummary,
+      verifiedHolder,
+      verifiedStatus,
+      verifiedActionPending,
+      verifiedLastUpdated,
+      portalAccessNote,
       recordDetails,
       searchSources,
       checkedPortals,
@@ -2151,8 +2221,8 @@ async function createServer() {
       detectedReason,
       note:
         lookupStatus === 'Public Record Found'
-          ? `Public government record(s) found for ${fileNo}. Always confirm final signed orders directly on the official ${jurisdiction} portal link below.`
-          : `Most private and in-progress ${jurisdiction} ${nocTypeLabel} applications are protected behind login and CAPTCHA. Copy "${fileNo}" and open the official portal link below to check the live decision, then save your current stage in the log.`,
+          ? `Showing published public record details for ${fileNo} right here.`
+          : `Tap any desk in the Officer & Desk Chain below to mark where "${fileNo}" currently sits and keep it saved in My Saved File Status Log.`,
       guidance,
       officialPortals,
     });

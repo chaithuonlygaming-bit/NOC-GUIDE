@@ -2197,7 +2197,37 @@ async function createServer() {
     let verifiedStatus: string | null = null;
     let verifiedActionPending: string | null = null;
     let verifiedLastUpdated: string | null = null;
-    const portalAccessNote = `Government portals (${jurisdiction}) protect applicant-specific officer assignment behind login/CAPTCHA and block automated lookups (HTTP 403 / no public status API), so unverified officer names are never guessed.`;
+
+    // Safe real-time backend probe of selected authority site(s)
+    const probeResults = await Promise.all(
+      guidance.map(async (g) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        let host = g.authorityName;
+        try {
+          host = new URL(g.portalUrl).hostname;
+          const resp = await fetch(g.portalUrl, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: { Accept: 'text/html,application/json' },
+          });
+          if (resp.status === 403 || resp.status === 401) {
+            return `${host} (restricted — HTTP ${resp.status}, login/CAPTCHA required)`;
+          }
+          if (resp.ok) {
+            return `${host} (live site reachable; private file status requires login/CAPTCHA)`;
+          }
+          return `${host} (status HTTP ${resp.status})`;
+        } catch {
+          return `${host} (blocked automated server connection)`;
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+
+    let portalAccessNote = `Backend check completed for ${jurisdiction}: ${probeResults.join(' · ')}. Private applicant-level officer assignments cannot be read without login/CAPTCHA, so no officer name or status is fabricated.`;
     let recordDetails: Array<{ label: string; value: string }> = [];
     let searchSources: Array<{ url: string; title: string; isOfficial?: boolean }> = [];
 

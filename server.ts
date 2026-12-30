@@ -2397,7 +2397,7 @@ async function createServer() {
           : `drawing-${evaluatorFiles.length + 1}`;
       const mimeType = inferMimeType(typeof att.mimeType === 'string' ? att.mimeType : '', fileName);
       const dataBase64 = typeof att.dataBase64 === 'string' ? att.dataBase64 : '';
-      const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 15000) : '';
+      const clientText = typeof att.textContent === 'string' ? att.textContent.trim().slice(0, 60000) : '';
       const extractedText =
         clientText || (dataBase64 ? extractFileTextDeep(dataBase64, mimeType, fileName) : '');
 
@@ -2414,7 +2414,7 @@ async function createServer() {
         multimodalFiles.push({ mimeType, dataBase64, fileName });
       }
       if (extractedText) {
-        extraTextBlocks.push(`--- Extracted text from "${fileName}" ---\n${extractedText.slice(0, 6000)}`);
+        extraTextBlocks.push(`--- Extracted text from "${fileName}" ---\n${extractedText.slice(0, 15000)}`);
       }
     }
 
@@ -2443,17 +2443,17 @@ async function createServer() {
         stateOrdersBlock,
         formatOfficialPortalsPrompt(statePortals),
         extraTextBlocks.length > 0
-          ? `\nExtracted file contents (from all attached files):\n${extraTextBlocks.join('\n\n').slice(0, 18000)}`
+          ? `\nExtracted file contents (full text from attached files):\n${extraTextBlocks.join('\n\n').slice(0, 35000)}`
           : '',
         '',
         'Instructions:',
-        '1. Inspect ALL uploaded images/PDF sheets/files carefully together. Evaluate technical, architectural, site, floor, elevation, fire, STP/ETP, CAD, or specification sheets generously.',
-        `2. Evaluate ALL sheets STRICTLY against ${jurisdiction} state building bye-laws, state Fire Act / NOC rules, state SEIAA / Environment norms, and state PCB norms ONLY.`,
+        '1. Read ALL uploaded drawing images, PDF sheets, CAD/text files, schedules, and title blocks thoroughly together.',
+        `2. Audit every readable item STRICTLY against BOTH ${jurisdiction} state authority rules (building bye-laws, state Fire Act / NOC norms, SEIAA ${jurisdiction}, ${jurisdiction} PCB) AND central government baseline codes (BIS NBC 2016 Part 4, MoEFCC EIA Notification 2006, CPCB / EPA 1986).`,
         '3. In sheetDetails, extract ALL visible title block and project details across all uploaded sheets.',
-        '4. In extractedDimensions, list EVERY dimension, setback, height, staircase, exit, tank, STP/ETP, parking, green belt, stack height, and label visible across the sheets.',
+        '4. In extractedDimensions, list EVERY dimension, setback, height, road width, staircase, exit, fire tank, sprinkler/hydrant, STP/ETP, parking, green belt, RWH pit, stack height, and label. Mark status accurately: "Within Limit" (Correct), "Exceeds / Shortfall" (Wrong / Needs Correction), "Missing / Unreadable", or "Verify".',
         '5. Set stateComplianceVerdict clearly ("Compliant with State Limits", "Modifications Required", "Major Errors Found", or "More Details Needed") and set modificationsRequired accurately.',
-        '6. For EVERY error/shortfall found, include severity, fileName, errorTitle, whereItHappened, foundValue, requiredStateLimit, and howToRectify.',
-        '7. Populate stateLimitsUsed and modificationsList.',
+        '6. For EVERY wrong, shortfall, or missing item, create an entry in errors[] with: severity, fileName, errorTitle, whereItHappened (MUST name the exact sheet/page, drawing view such as Site Plan / Floor Plan / Section / Elevation / Fire Layout / STP Sheet, and the exact physical place/zone such as front setback, staircase core #1, terrace tank, rear boundary, or title block), foundValue (exact value read), requiredStateLimit (exact state + government limit required), and howToRectify (clear step-by-step correction the draftsman must draw).',
+        '7. Populate stateLimitsUsed (naming both the state authority rules and central government codes used) and modificationsList (one clear action per correction including where on the drawing to fix it).',
       ]
         .filter(Boolean)
         .join('\n');
@@ -2546,6 +2546,50 @@ async function createServer() {
             report.extractedDimensions = fallback.extractedDimensions;
           }
           if (report.stateLimitsUsed.length === 0) report.stateLimitsUsed = fallback.stateLimitsUsed;
+          if (report.errors.length === 0 && fallback.errors.length > 0) {
+            const hasShortfall = report.extractedDimensions.some(
+              (d) => d.status === 'Exceeds / Shortfall'
+            );
+            if (hasShortfall || fallback.errors.some((e) => e.severity === 'High')) {
+              report.errors = fallback.errors.map((e) => ({
+                ...e,
+                fileName: e.fileName || evaluatorFiles[0]?.fileName || 'Uploaded Drawing',
+              }));
+              report.modificationsRequired = true;
+            }
+          }
+          // Ensure every 'Exceeds / Shortfall' dimension also has a visible correction card
+          for (const dim of report.extractedDimensions) {
+            if (dim.status !== 'Exceeds / Shortfall') continue;
+            const normItem = dim.item.toLowerCase();
+            const alreadyListed = report.errors.some((e) =>
+              e.errorTitle.toLowerCase().includes(normItem.split(' ')[0])
+            );
+            if (!alreadyListed) {
+              const fbMatch = fallback.errors.find((e) =>
+                e.errorTitle.toLowerCase().includes(normItem.split(' ')[0])
+              );
+              report.errors.push({
+                severity: 'High',
+                fileName: evaluatorFiles[0]?.fileName || 'Uploaded Drawing',
+                errorTitle: `${dim.item} — Wrong / Below Standard`,
+                whereItHappened:
+                  fbMatch?.whereItHappened ||
+                  `${evaluatorFiles[0]?.fileName || 'Drawing Sheet'} — check corresponding plan view & schedule`,
+                foundValue: dim.valueRead,
+                requiredStateLimit: `${dim.stateLimit} (${dim.reference})`,
+                howToRectify:
+                  fbMatch?.howToRectify ||
+                  `Revise ${dim.item} from "${dim.valueRead}" to meet "${dim.stateLimit}" per ${jurisdiction} & government standards.`,
+              });
+              report.modificationsRequired = true;
+            }
+          }
+          if (report.modificationsList.length === 0 && report.errors.length > 0) {
+            report.modificationsList = report.errors.map(
+              (e) => `[${e.whereItHappened}] ${e.errorTitle}: ${e.howToRectify}`
+            );
+          }
         }
         if (!res.headersSent) {
           res.json({ report, statePortals });

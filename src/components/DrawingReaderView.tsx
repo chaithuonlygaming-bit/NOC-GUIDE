@@ -316,7 +316,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
 
       try {
         if (isTextLikeFile(file, mimeType)) {
-          textContent = (await file.text()).slice(0, 15000);
+          textContent = (await file.text()).slice(0, 60000);
         } else {
           dataBase64 = await readBase64(file);
           if (isImgMime) {
@@ -612,11 +612,18 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   };
 
   const formatReportText = (r: DrawingReviewReport): string => {
+    const correctCount = r.extractedDimensions.filter((d) => d.status === 'Within Limit').length;
+    const wrongCount = r.extractedDimensions.filter((d) => d.status === 'Exceeds / Shortfall').length;
+    const missingCount = r.extractedDimensions.filter(
+      (d) => d.status === 'Missing / Unreadable' || d.status === 'Verify'
+    ).length;
+
     const lines: string[] = [
-      `DRAWING COMPLIANCE AUDIT — ${reportState.toUpperCase()} LIMITS ONLY`,
+      `DRAWING COMPLIANCE AUDIT — ${reportState.toUpperCase()} & GOVT STANDARDS`,
       `Files Checked (${reportFileNames.length || 1}): ${reportFileNames.join(', ') || 'Uploaded drawing'}`,
       `Drawing Type: ${r.drawingType}`,
-      `State Verdict: ${r.stateComplianceVerdict}`,
+      `State & Govt Verdict: ${r.stateComplianceVerdict}`,
+      `Summary Counts: ${correctCount} Correct | ${wrongCount} Wrong / Fix Needed | ${missingCount} Missing / Verify | ${r.errors.length} Total Corrections`,
       `Modifications Required: ${r.modificationsRequired ? 'YES' : 'NO'}`,
       '',
       `VERDICT & SUMMARY`,
@@ -630,32 +637,40 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
     }
 
     if (r.stateLimitsUsed.length > 0) {
-      lines.push('', `STATE LIMITS & RULES CHECKED (${reportState})`);
+      lines.push('', `STATE & GOVERNMENT STANDARDS CHECKED (${reportState})`);
       r.stateLimitsUsed.forEach((lim) => lines.push(`- ${lim}`));
     }
 
     if (r.errors.length > 0) {
-      lines.push('', `ERRORS FOUND, LOCATION & HOW TO RECTIFY`);
+      lines.push('', `WHAT NEEDS TO BE CORRECTED & EXACT PLACES ON DRAWING`);
       r.errors.forEach((err, idx) => {
         const mark = fixedErrors.includes(idx) ? '[x]' : '[ ]';
         lines.push(
           `${idx + 1}. ${mark} [${err.severity}] ${err.errorTitle}`,
           ...(err.fileName ? [`   File: ${err.fileName}`] : []),
-          `   Where: ${err.whereItHappened}`,
-          `   Found: ${err.foundValue}`,
-          `   ${reportState} Limit: ${err.requiredStateLimit}`,
-          `   How to Rectify: ${err.howToRectify}`
+          `   Where to correct: ${err.whereItHappened}`,
+          `   Wrong / Current Value: ${err.foundValue}`,
+          `   Required ${reportState} & Govt Standard: ${err.requiredStateLimit}`,
+          `   What to correct: ${err.howToRectify}`
         );
       });
     }
 
     if (r.extractedDimensions.length > 0) {
-      lines.push('', `EXTRACTED DIMENSIONS VS ${reportState.toUpperCase()} LIMITS`);
-      r.extractedDimensions.forEach((d) =>
+      lines.push('', `CORRECT / WRONG CHECK VS ${reportState.toUpperCase()} & GOVT STANDARDS`);
+      r.extractedDimensions.forEach((d) => {
+        const lbl =
+          d.status === 'Within Limit'
+            ? 'Correct'
+            : d.status === 'Exceeds / Shortfall'
+              ? 'Wrong / Fix Needed'
+              : d.status === 'Missing / Unreadable'
+                ? 'Missing on Drawing'
+                : 'Verify on Sheet';
         lines.push(
-          `- [${d.status}] ${d.item}: Read "${d.valueRead}" | Limit: ${d.stateLimit} (${d.reference})`
-        )
-      );
+          `- [${lbl}] ${d.item}: Read "${d.valueRead}" | Limit: ${d.stateLimit} (${d.reference})`
+        );
+      });
     }
 
     if (r.modificationsList.length > 0) {
@@ -734,13 +749,33 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
   const dimStatusMeta = (status: string) => {
     switch (status) {
       case 'Within Limit':
-        return { text: 'text-emerald-500', icon: <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> };
+        return {
+          label: 'Correct',
+          text: 'text-emerald-500',
+          badge: 'bg-emerald-500/12 text-emerald-500 border border-emerald-500/30',
+          icon: <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />,
+        };
       case 'Exceeds / Shortfall':
-        return { text: 'text-rose-500', icon: <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> };
+        return {
+          label: 'Wrong / Fix Needed',
+          text: 'text-rose-500',
+          badge: 'bg-rose-500/12 text-rose-500 border border-rose-500/30',
+          icon: <XCircle className="h-3.5 w-3.5 shrink-0" />,
+        };
       case 'Missing / Unreadable':
-        return { text: 'text-amber-500', icon: <HelpCircle className="h-3.5 w-3.5 shrink-0" /> };
+        return {
+          label: 'Missing on Drawing',
+          text: 'text-amber-500',
+          badge: 'bg-amber-500/12 text-amber-500 border border-amber-500/30',
+          icon: <AlertTriangle className="h-3.5 w-3.5 shrink-0" />,
+        };
       default:
-        return { text: 'text-sky-500', icon: <HelpCircle className="h-3.5 w-3.5 shrink-0" /> };
+        return {
+          label: 'Verify on Sheet',
+          text: 'text-sky-500',
+          badge: 'bg-sky-500/12 text-sky-500 border border-sky-500/30',
+          icon: <HelpCircle className="h-3.5 w-3.5 shrink-0" />,
+        };
     }
   };
 
@@ -1314,6 +1349,48 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
             <p className={`text-sm leading-relaxed ${surface.textSecondary}`}>
               {report.verdictSummary}
             </p>
+
+            {report.scopeStatus === 'IN_SCOPE' && (() => {
+              const correctCount = report.extractedDimensions.filter(
+                (d) => d.status === 'Within Limit'
+              ).length;
+              const wrongCount = report.extractedDimensions.filter(
+                (d) => d.status === 'Exceeds / Shortfall'
+              ).length;
+              const missingCount = report.extractedDimensions.filter(
+                (d) => d.status === 'Missing / Unreadable' || d.status === 'Verify'
+              ).length;
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                  <div className={`p-3 app-radius-sm border ${surface.border} bg-emerald-500/10`}>
+                    <div className="text-[11px] font-medium text-emerald-500">Correct</div>
+                    <div className="text-xl font-semibold tabular-nums text-emerald-500">
+                      {correctCount}
+                    </div>
+                  </div>
+                  <div className={`p-3 app-radius-sm border ${surface.border} bg-rose-500/10`}>
+                    <div className="text-[11px] font-medium text-rose-500">Wrong / Fix Needed</div>
+                    <div className="text-xl font-semibold tabular-nums text-rose-500">
+                      {wrongCount}
+                    </div>
+                  </div>
+                  <div className={`p-3 app-radius-sm border ${surface.border} bg-amber-500/10`}>
+                    <div className="text-[11px] font-medium text-amber-500">Missing / Verify</div>
+                    <div className="text-xl font-semibold tabular-nums text-amber-500">
+                      {missingCount}
+                    </div>
+                  </div>
+                  <div className={`p-3 app-radius-sm border ${surface.border} ${surface.panelMuted}`}>
+                    <div className={`text-[11px] font-medium ${surface.textMuted}`}>
+                      Total Corrections
+                    </div>
+                    <div className={`text-xl font-semibold tabular-nums ${surface.textPrimary}`}>
+                      {report.errors.length}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </section>
 
           {report.scopeStatus === 'IN_SCOPE' && (
@@ -1354,16 +1431,16 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                      Errors Found, Exact Location &amp; How to Rectify
+                      What Needs to Be Corrected &amp; Exact Places on Drawing
                     </h3>
                     <p className={`text-xs ${surface.textMuted}`}>
-                      Checked strictly against {reportState} limits. Tick each item after updating
-                      the drawing.
+                      Checked strictly against {reportState} authority data and central government
+                      standards. Tick each item after correcting that place on the drawing.
                     </p>
                   </div>
                   {report.errors.length > 0 && (
                     <span className={`text-xs tabular-nums ${surface.textMuted}`}>
-                      {fixedErrors.length} / {report.errors.length} rectified
+                      {fixedErrors.length} / {report.errors.length} corrected
                     </span>
                   )}
                 </div>
@@ -1374,8 +1451,8 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                   >
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
                     <span>
-                      No errors or state-limit breaches were spotted on the readable portions of
-                      your uploaded drawing{reportFileNames.length > 1 ? 's' : ''}. Double-check any
+                      Everything readable on your uploaded drawing{reportFileNames.length > 1 ? 's' : ''}{' '}
+                      matches {reportState} authority and government standards. Double-check any
                       unreadable or omitted labels before filing.
                     </span>
                   </div>
@@ -1385,22 +1462,22 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                       const isFixed = fixedErrors.includes(idx);
                       const sevColor =
                         errItem.severity === 'High'
-                          ? 'text-rose-500 border-l-rose-500/75'
+                          ? 'text-rose-500 border-l-rose-500/80'
                           : errItem.severity === 'Medium'
-                            ? 'text-amber-500 border-l-amber-500/75'
+                            ? 'text-amber-500 border-l-amber-500/80'
                             : `${surface.textMuted} border-l-sky-500/70`;
                       return (
                         <div
                           key={idx}
-                          className={`p-4 app-radius-sm border-l-2 space-y-2.5 transition-opacity ${sevColor} ${surface.panelMuted} ${
-                            isFixed ? 'opacity-70' : ''
+                          className={`p-4 app-radius-sm border-l-4 space-y-3 transition-opacity ${sevColor} ${surface.panelMuted} ${
+                            isFixed ? 'opacity-65' : ''
                           }`}
                         >
                           <div className="flex items-start gap-3">
                             <button
                               type="button"
                               onClick={() => toggleErrorFixed(idx)}
-                              aria-label={isFixed ? 'Mark error unfixed' : 'Mark error rectified'}
+                              aria-label={isFixed ? 'Mark correction undone' : 'Mark corrected'}
                               className={`no-print mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
                                 isFixed ? 'accent-bg border-transparent' : surface.border
                               }`}
@@ -1408,7 +1485,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                               {isFixed && <Check className="h-3 w-3" />}
                             </button>
 
-                            <div className="flex-1 min-w-0 space-y-2">
+                            <div className="flex-1 min-w-0 space-y-2.5">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span
                                   className={`text-sm font-semibold ${
@@ -1417,7 +1494,7 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                                       : surface.textPrimary
                                   }`}
                                 >
-                                  Error {idx + 1}: {errItem.errorTitle}
+                                  Correction {idx + 1}: {errItem.errorTitle}
                                 </span>
                                 <div className="flex flex-wrap items-center gap-2">
                                   {errItem.fileName && (
@@ -1437,29 +1514,29 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                               </div>
 
                               <div
-                                className={`flex items-start gap-1.5 text-xs ${surface.textPrimary}`}
+                                className={`flex items-start gap-2 p-2.5 app-radius-sm border text-xs ${surface.border} ${surface.panel} ${surface.textPrimary}`}
                               >
-                                <MapPin className="h-3.5 w-3.5 accent-text shrink-0 mt-0.5" />
+                                <MapPin className="h-4 w-4 accent-text shrink-0 mt-0.5" />
                                 <span>
-                                  <span className="font-semibold">Where it happened:</span>{' '}
+                                  <span className="font-semibold">Where to correct on drawing:</span>{' '}
                                   {errItem.whereItHappened}
                                 </span>
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                                <div>
-                                  <span className={`block mb-0.5 ${surface.textMuted}`}>
-                                    Found on Drawing
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                                <div className={`p-2.5 app-radius-sm border ${surface.border} ${surface.panel}`}>
+                                  <span className={`block mb-0.5 font-medium ${surface.textMuted}`}>
+                                    Wrong / Current Value on Drawing
                                   </span>
-                                  <span className={`tabular-nums ${surface.textSecondary}`}>
+                                  <span className={`tabular-nums font-medium ${errItem.severity === 'High' ? 'text-rose-500' : surface.textPrimary}`}>
                                     {errItem.foundValue}
                                   </span>
                                 </div>
-                                <div>
-                                  <span className={`block mb-0.5 ${surface.textMuted}`}>
-                                    {reportState} Limit Required
+                                <div className={`p-2.5 app-radius-sm border ${surface.border} ${surface.panel}`}>
+                                  <span className={`block mb-0.5 font-medium ${surface.textMuted}`}>
+                                    Required {reportState} &amp; Govt Standard
                                   </span>
-                                  <span className={`tabular-nums font-medium ${surface.textPrimary}`}>
+                                  <span className="tabular-nums font-medium text-emerald-500">
                                     {errItem.requiredStateLimit}
                                   </span>
                                 </div>
@@ -1468,7 +1545,9 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                               <div
                                 className={`pt-2 border-t text-xs leading-relaxed ${surface.border}`}
                               >
-                                <span className="font-semibold accent-text">How to rectify: </span>
+                                <span className="font-semibold accent-text">
+                                  What to correct:{' '}
+                                </span>
                                 <span className={surface.textPrimary}>{errItem.howToRectify}</span>
                               </div>
                             </div>
@@ -1615,17 +1694,23 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
               {/* Extracted Dimensions Comparison Table */}
               {report.extractedDimensions.length > 0 && (
                 <section className={`p-6 app-radius space-y-4 ${surface.panel}`}>
-                  <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
-                    Dimensions &amp; Labels Read vs. {reportState} Limits
-                  </h3>
+                  <div>
+                    <h3 className={`font-display text-lg font-semibold ${surface.textPrimary}`}>
+                      Correct / Wrong Check vs. {reportState} &amp; Govt Standards
+                    </h3>
+                    <p className={`text-xs ${surface.textMuted}`}>
+                      Item-by-item check comparing values read from your drawing against official{' '}
+                      {reportState} authority rules and central government baseline limits.
+                    </p>
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
                         <tr className={`border-b text-xs ${surface.border} ${surface.textMuted}`}>
                           <th className="py-2.5 pr-4 font-medium">Drawing Item</th>
                           <th className="py-2.5 pr-4 font-medium">Read from Drawing</th>
-                          <th className="py-2.5 pr-4 font-medium">{reportState} Limit</th>
-                          <th className="py-2.5 pr-4 font-medium">Status</th>
+                          <th className="py-2.5 pr-4 font-medium">{reportState} &amp; Govt Limit</th>
+                          <th className="py-2.5 pr-4 font-medium">Result</th>
                           <th className="py-2.5 font-medium">Reference</th>
                         </tr>
                       </thead>
@@ -1645,10 +1730,10 @@ export const DrawingReaderView: React.FC<DrawingReaderViewProps> = ({
                               </td>
                               <td className="py-3 pr-4 whitespace-nowrap">
                                 <span
-                                  className={`inline-flex items-center gap-1.5 text-xs font-medium ${dTone.text}`}
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-semibold app-radius-sm ${dTone.badge}`}
                                 >
                                   {dTone.icon}
-                                  <span>{dim.status}</span>
+                                  <span>{dTone.label}</span>
                                 </span>
                               </td>
                               <td className={`py-3 text-xs ${surface.textMuted}`}>

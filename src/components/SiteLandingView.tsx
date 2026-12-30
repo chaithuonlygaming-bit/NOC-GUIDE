@@ -422,15 +422,6 @@ export const SiteLandingView: React.FC<SiteLandingViewProps> = ({
       <section ref={doubtsSectionRef} className="space-y-6">
         <div className="space-y-6">
           <div className="space-y-3">
-            <p className={`text-xs font-medium tracking-wide ${surface.textSecondary}`}>
-              Fire Safety · Environment · Pollution Control Board · Buildings &amp; Construction
-            </p>
-            <h1
-              className={`font-display font-semibold tracking-tight leading-[1.08] text-balance ${surface.textPrimary}`}
-              style={{ fontSize: 'clamp(2.1rem, 3.8vw, 3.35rem)' }}
-            >
-              Ask any NOC, building, or construction doubt.
-            </h1>
             <p className={`text-sm sm:text-base leading-relaxed max-w-2xl ${surface.textSecondary}`}>
               Get quick answers on Fire Safety &amp; Fire NOC, Environment Clearance, Pollution
               Control Board (PCB), and general questions about buildings, permissions, setbacks,

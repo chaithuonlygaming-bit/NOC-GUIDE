@@ -1419,8 +1419,67 @@ export function buildFallbackComplianceReport(input: EvaluatorInput): Compliance
   };
 }
 
+function resolveDrawingLocation(
+  label: string,
+  primaryFileName: string,
+  fileNames: string[]
+): string {
+  const lower = label.toLowerCase();
+  const findSheet = (re: RegExp) => fileNames.find((name) => re.test(name.toLowerCase())) || primaryFileName;
+
+  if (/road|approach|access|entry|gate|frontage/.test(lower)) {
+    return `${findSheet(/site|key|layout|plot/)} — Site Plan / Key Plan: Front approach road & main entry gate width`;
+  }
+  if (/setback|open space|margin|driveway|tender|turning/.test(lower)) {
+    return `${findSheet(/site|ground|layout|setback/)} — Site Plan & Ground Floor Plan: Perimeter setbacks (front, rear, left & right margins)`;
+  }
+  if (/stair|exit|corridor|egress|travel|escape|ramp/.test(lower)) {
+    return `${findSheet(/floor|plan|stair|section|fire/)} — Typical Floor Plan & Staircase Section: Staircase core, flight width, landings & exit corridors`;
+  }
+  if (/height|floor|storey|story|high.?rise|parapet/.test(lower)) {
+    return `${findSheet(/elev|section|cross/)} — Elevation & Section Drawing: Finished ground level to top habitable terrace / parapet`;
+  }
+  if (/tank|sump|overhead|oht|ugt|water|pump/.test(lower)) {
+    return `${findSheet(/fire|terrace|sump|plumb|service/)} — Fire Layout, Terrace Plan & Sump Detail: Fire water tank, sump & pump room`;
+  }
+  if (/sprinkler|hydrant|riser|hose|alarm|smoke|detector|extinguish|fire/.test(lower)) {
+    return `${findSheet(/fire|mep|service|floor/)} — Fire Protection Layout: Floor-wise sprinkler grid, wet riser shaft, hydrants & detector points`;
+  }
+  if (/refuge/.test(lower)) {
+    return `${findSheet(/floor|refuge|high/)} — Upper Floor Plans (refuge level): Dedicated refuge area & access lobby`;
+  }
+  if (/green|belt|landscape|tree|plantation|open area/.test(lower)) {
+    return `${findSheet(/site|land|green|layout/)} — Site / Landscape Plan: Perimeter green belt strip & open area schedule`;
+  }
+  if (/built.?up|plot|fsi|far|coverage|area statement/.test(lower)) {
+    return `${findSheet(/site|title|area|statement/)} — Title Block & Area Statement Table: Plot area, ground coverage & total built-up area`;
+  }
+  if (/stp|sewage|sullage|grey.?water|recycl/.test(lower)) {
+    return `${findSheet(/stp|util|service|drain|basement/)} — Utility / Services Plan: STP location, capacity label & treated water recycling line`;
+  }
+  if (/rwh|rain.?water|recharge|pit|harvest/.test(lower)) {
+    return `${findSheet(/drain|site|rwh|util/)} — Site Drainage Plan: Rainwater harvesting recharge pits along boundary line`;
+  }
+  if (/etp|effluent|zld|discharge|outlet|bod|cod|tss|ph\b|oil|grease/.test(lower)) {
+    return `${findSheet(/etp|pcb|util|process/)} — Process / ETP-ZLD Layout & Outlet Sampling Point: Treatment units & discharge parameters`;
+  }
+  if (/stack|chimney|dg\b|generator|exhaust|noise|acoustic|emission|boiler/.test(lower)) {
+    return `${findSheet(/elev|util|dg|mep|service/)} — Site Services Plan & Elevation: DG yard, acoustic enclosure & exhaust stack height above roof`;
+  }
+  if (/parking|ev\b|charging|basement|stilt/.test(lower)) {
+    return `${findSheet(/base|stilt|park|ground/)} — Stilt / Basement Floor Plan: Parking bay dimensions, drive aisle & ramp slope`;
+  }
+  if (/title|scale|north|sign|architect|license|north arrow/.test(lower)) {
+    return `${primaryFileName} — Title Block (bottom-right corner): Scale, North arrow, project details & licensed architect signature`;
+  }
+  return `${primaryFileName} — Plan Schedule / Area Statement & corresponding technical layout sheet`;
+}
+
 export function buildFallbackDrawingReport(input: EvaluatorInput): DrawingReviewReport {
   const stateName = input.jurisdiction?.trim() || 'Telangana';
+  const fileNames = input.files.map((f) => f.fileName).filter(Boolean);
+  const primaryFileName = fileNames[0] || 'Uploaded Drawing';
+
   const combinedText = [
     input.projectType || '',
     input.submittedData || '',
@@ -1439,7 +1498,7 @@ export function buildFallbackDrawingReport(input: EvaluatorInput): DrawingReview
     value: `${f.fileName} · ${formatFileSize(f.sizeBytes)}${f.pageCount ? ` · ${f.pageCount} page(s)` : ''}${f.dimensions ? ` · ${f.dimensions}` : ''}`,
   }));
   if (comp.extractedDetails) {
-    for (const d of comp.extractedDetails.slice(0, 20)) {
+    for (const d of comp.extractedDetails.slice(0, 24)) {
       if (d.label !== 'Attached File') {
         sheetDetails.push({ label: d.label, value: d.value });
       }
@@ -1461,45 +1520,101 @@ export function buildFallbackDrawingReport(input: EvaluatorInput): DrawingReview
     reference: c.reference,
   }));
 
-  const errors: DrawingErrorItem[] = comp.suggestions.map((s) => ({
-    severity: 'High',
-    fileName: input.files[0]?.fileName || 'Uploaded Drawing',
-    errorTitle: s.field,
-    whereItHappened: `${input.files[0]?.fileName || 'Drawing Sheet'} — check plan schedule / layout`,
-    foundValue: s.currentValue,
-    requiredStateLimit: `${s.suggestedModification} (${stateName})`,
-    howToRectify: s.rationale,
-  }));
+  const errors: DrawingErrorItem[] = [];
+  const seenErrorKeys = new Set<string>();
+
+  for (const s of comp.suggestions) {
+    const key = s.field.toLowerCase().trim();
+    if (seenErrorKeys.has(key)) continue;
+    seenErrorKeys.add(key);
+    errors.push({
+      severity: 'High',
+      fileName: primaryFileName,
+      errorTitle: s.field,
+      whereItHappened: resolveDrawingLocation(s.field, primaryFileName, fileNames),
+      foundValue: s.currentValue,
+      requiredStateLimit: `${s.suggestedModification} (${stateName} & Govt Standard)`,
+      howToRectify: s.rationale,
+    });
+  }
+
+  // Ensure every Gap or Missing dimension check also produces a clear, located correction item
+  for (const c of comp.checks) {
+    if (c.status !== 'Gap' && c.status !== 'Missing') continue;
+    const key = c.parameter.toLowerCase().trim();
+    if (seenErrorKeys.has(key)) continue;
+    seenErrorKeys.add(key);
+    errors.push({
+      severity: c.status === 'Gap' ? 'High' : 'Medium',
+      fileName: primaryFileName,
+      errorTitle:
+        c.status === 'Gap'
+          ? `${c.parameter} — Wrong / Below Standard`
+          : `${c.parameter} — Missing on Drawing`,
+      whereItHappened: resolveDrawingLocation(c.parameter, primaryFileName, fileNames),
+      foundValue: c.submittedValue,
+      requiredStateLimit: `${c.governmentStandard} (${c.reference})`,
+      howToRectify:
+        c.status === 'Gap'
+          ? `Revise ${c.parameter} at this place on the drawing from "${c.submittedValue}" to meet "${c.governmentStandard}" as per ${stateName} & central government norms, and update the dimension label/schedule.`
+          : `Clearly add and dimension ${c.parameter} ("${c.governmentStandard}") at this place on the drawing and list it in the title/area schedule before submitting to ${stateName}.`,
+    });
+  }
+
+  const wrongCount = extractedDimensions.filter((d) => d.status === 'Exceeds / Shortfall').length;
+  const correctCount = extractedDimensions.filter((d) => d.status === 'Within Limit').length;
+  const missingCount = extractedDimensions.filter((d) => d.status === 'Missing / Unreadable').length;
 
   const stateComplianceVerdict: DrawingReviewReport['stateComplianceVerdict'] =
+    wrongCount >= 2 || errors.some((e) => e.severity === 'High' && /wrong|shortfall/i.test(e.errorTitle))
+      ? wrongCount >= 3
+        ? 'Major Errors Found'
+        : 'Modifications Required'
+      : errors.length > 0
+        ? 'Modifications Required'
+        : correctCount > 0 && missingCount === 0
+          ? 'Compliant with State Limits'
+          : 'More Details Needed';
+
+  const boardLimitsUsed: string[] = [`${stateName} Municipal Building Bye-Laws & State Authority Rules`];
+  if (input.domain === 'all' || input.domain === 'fire') {
+    boardLimitsUsed.push(`${stateName} Fire Services Act & NBC 2016 Part 4 (Fire & Life Safety)`);
+  }
+  if (input.domain === 'all' || input.domain === 'environment') {
+    boardLimitsUsed.push(`SEIAA ${stateName} & MoEFCC EIA Notification 2006`);
+  }
+  if (input.domain === 'all' || input.domain === 'pcb') {
+    boardLimitsUsed.push(`${stateName} Pollution Control Board (SPCB) & CPCB / EPA 1986 Schedule VI`);
+  }
+
+  const modificationsList =
     errors.length > 0
-      ? 'Modifications Required'
-      : comp.nocVerdict === 'Likely Eligible'
-        ? 'Compliant with State Limits'
-        : 'More Details Needed';
+      ? errors.map((e) => `[${e.whereItHappened}] ${e.errorTitle}: ${e.howToRectify}`)
+      : comp.improvementsToGetNoc && comp.improvementsToGetNoc.length > 0
+        ? comp.improvementsToGetNoc
+        : [
+            `Verify title block, scale, plot area, setbacks, road width, and staircase widths match ${stateName} & government bye-laws.`,
+          ];
+
+  const verdictSummary =
+    errors.length > 0
+      ? `Checked against ${stateName} authority data and central government standards: ${correctCount} item(s) correct, ${wrongCount} wrong / below limit, and ${missingCount} missing or unreadable. Review the exact places and corrections listed below before filing.`
+      : correctCount > 0
+        ? `Checked against ${stateName} authority data and central government standards: ${correctCount} readable item(s) appear correct and within permitted limits.`
+        : `Attached drawing(s) were read against ${stateName} authority data and central government standards. Add clearly labeled dimensions (height, setbacks, road width, staircases, fire tank, STP/ETP) for a complete pass/fail check.`;
 
   return {
     scopeStatus: 'IN_SCOPE',
     drawingType: input.projectType || 'Building / Technical Drawing',
     stateComplianceVerdict,
     modificationsRequired: errors.length > 0,
-    verdictHeadline: `${stateName} Drawing Audit: ${stateComplianceVerdict}`,
-    verdictSummary: comp.verdictExplanation || comp.summary,
-    stateLimitsUsed: [
-      `${stateName} Building Bye-Laws & Fire Act`,
-      'BIS NBC 2016 Part 4 (Fire & Life Safety)',
-      'MoEFCC EIA Notification 2006',
-      'CPCB / EPA 1986 Schedule VI',
-    ],
+    verdictHeadline: `${stateName} & Govt Check: ${stateComplianceVerdict} (${correctCount} Correct · ${errors.length} Correction${errors.length === 1 ? '' : 's'})`,
+    verdictSummary,
+    stateLimitsUsed: boardLimitsUsed,
     sheetDetails,
     extractedDimensions,
     errors,
-    modificationsList:
-      comp.improvementsToGetNoc && comp.improvementsToGetNoc.length > 0
-        ? comp.improvementsToGetNoc
-        : [
-            `Verify title block, scale, plot area, setbacks, road width, and staircase widths match ${stateName} bye-laws.`,
-          ],
-    disclaimer: `Preliminary review strictly against ${stateName} baseline limits. Always confirm final stamping and sanction on the official ${stateName} portal.`,
+    modificationsList,
+    disclaimer: `Preliminary review strictly against ${stateName} authority rules and central government standards. Always confirm final stamping and sanction on the official ${stateName} portal.`,
   };
 }
